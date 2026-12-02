@@ -43,13 +43,20 @@ android {
     }
 
                 signingConfigs {
-        create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String?
-            keyPassword = keystoreProperties["keyPassword"] as String?
-            storeFile = keystoreProperties["storeFile"]?.let { file(it) }
-            storePassword = keystoreProperties["storePassword"] as String?
+    create("release") {
+        if (!keystorePropertiesFile.exists()) {
+            throw GradleException("key.properties not found at: ${keystorePropertiesFile.absolutePath}")
         }
+        fun prop(name: String): String =
+            keystoreProperties.getProperty(name)
+                ?: throw GradleException("Missing '$name' in key.properties")
+
+        keyAlias = prop("keyAlias")
+        keyPassword = prop("keyPassword")
+        storePassword = prop("storePassword")
+        storeFile = file(prop("storeFile"))
     }
+}
 
     buildTypes {
         release {
