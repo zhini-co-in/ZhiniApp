@@ -32,7 +32,7 @@ class DeviceEntry {
   final String pincode;
   final String roomKey; // still needed by the backend (delete API)
   final String roomName;
-    final Map<String, dynamic> raw;
+  final Map<String, dynamic> raw;
   final double? latitude;
   final double? longitude;
 
@@ -141,7 +141,7 @@ class DeviceWarrantyIndicator extends StatelessWidget {
         ],
       );
     }
-        return const Row(
+    return const Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(Icons.gpp_bad_outlined, size: 16, color: AppColors.danger),
@@ -229,6 +229,7 @@ void showWarrantyCardViewer(BuildContext context,
 
 // =====================================================================
 // PUBLIC ENTRY POINTS
+// =====================================================================
 void showDeviceDetailsSheet(
   BuildContext context,
   DeviceEntry e, {
@@ -464,7 +465,8 @@ void showDeviceEditDialog(BuildContext context, DeviceEntry e, {VoidCallback? on
 // =====================================================================
 // REMOVE
 // =====================================================================
-Future<void> confirmRemoveDevice(BuildContext context, DeviceEntry e, {VoidCallback? onChanged}) async {
+Future<void> confirmRemoveDevice(BuildContext context, DeviceEntry e,
+    {VoidCallback? onChanged}) async {
   final ok = await showConfirmActionDialog(
     context,
     title: AppStrings.removeApplianceQ,
@@ -503,7 +505,8 @@ Future<void> confirmRemoveDevice(BuildContext context, DeviceEntry e, {VoidCallb
   } catch (err) {
     debugPrint('❌ Delete device error: $err');
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(AppStrings.networkError)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text(AppStrings.networkError)));
     }
   }
 }
@@ -523,6 +526,23 @@ Future<void> _openMapDirections(String address) async {
   try {
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   } catch (_) {}
+}
+
+// Backend tier == 2 (Zhini Verified Partner) -> only then show Book button.
+bool _isTier2(Map<String, dynamic> p) => p['tier']?.toString() == '2';
+
+// Response -> provider list, backend tier injected into every provider
+// (so the Hive cache keeps the tier for offline use too).
+List<Map<String, dynamic>> _parseProviders(dynamic data) {
+  final tier = data['tier'];
+  final raw = data['data'];
+  final List<dynamic> rawList =
+      raw == null ? <dynamic>[] : (raw is List ? raw : [raw]);
+  return rawList.map((x) {
+    final m = Map<String, dynamic>.from(x as Map);
+    m['tier'] = tier;
+    return m;
+  }).toList();
 }
 
 // Offline-ku last providers cache (Hive 'session' box, opened in main.dart)
@@ -578,7 +598,7 @@ List<Map<String, dynamic>>? _readNearbyCache(DeviceEntry e) {
 
 Future<List<Map<String, dynamic>>> _fetchNearbyProviders(DeviceEntry e) async {
   try {
-        final body = _nearbyBody(e);
+    final body = _nearbyBody(e);
     debugPrint('🔧 Service URL: ${ApiConfig.nearbyServiceUrl}');
     debugPrint('🔧 Service request: $body');
 
@@ -590,18 +610,15 @@ Future<List<Map<String, dynamic>>> _fetchNearbyProviders(DeviceEntry e) async {
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
       if (data['success'] == true && data['data'] != null) {
-        final rawData = data['data'];
-        final List<dynamic> rawList = rawData is List ? rawData : [rawData];
-        final list =
-            rawList.map((x) => Map<String, dynamic>.from(x as Map)).toList();
-                _saveNearbyCache(e, list);
+        final list = _parseProviders(data);
+        _saveNearbyCache(e, list);
         return list;
       }
     }
   } catch (err) {
     debugPrint('❌ Nearby service fetch error: $err');
   }
-    final cached = _readNearbyCache(e);
+  final cached = _readNearbyCache(e);
   debugPrint('📴 Provider cache: ${cached?.length ?? 'miss'}');
   return cached ?? [];
 }
@@ -612,8 +629,8 @@ void showDeviceServiceSheet(
   required String mobileNumber,
   String name = '',
 }) {
-    final providersFuture = _fetchNearbyProviders(e).timeout(
-        const Duration(seconds: 8),
+  final providersFuture = _fetchNearbyProviders(e).timeout(
+    const Duration(seconds: 8),
     onTimeout: () => _readNearbyCache(e) ?? <Map<String, dynamic>>[],
   );
 
@@ -623,6 +640,7 @@ void showDeviceServiceSheet(
     isScrollControlled: true,
     shape: AppDecor.sheetShape,
     builder: (sheetContext) {
+      final hasHome = e.homeId != null && e.homeId!.isNotEmpty;
       return FutureBuilder<List<Map<String, dynamic>>>(
         future: providersFuture,
         builder: (ctx, snapshot) {
@@ -684,18 +702,19 @@ void showDeviceServiceSheet(
                                   ? () => _openMapDirections(address)
                                   : null,
                             ),
-                                                        /* Book button -> LOCAL (out of warranty) only
-                            if (!e.isUnderWarranty) ...[
+                            // Book button -> only when backend tier == 2
+                            if (_isTier2(p)) ...[
                               const SizedBox(height: 6),
                               ElevatedButton.icon(
-                                onPressed: hasPhone
-                                    ? () => _openBookingDialog(
-                                          context, sheetContext, p, e, mobileNumber, name)
-                                    : null,
+                                onPressed: (hasPhone && hasHome)
+    ? () => _openBookingDialog(
+        context, sheetContext, p, e, mobileNumber, name)
+    : null,
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: AppColors.danger,
+                                  backgroundColor: AppColors.primary,
                                   padding: const EdgeInsets.symmetric(vertical: 8),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(20)),
                                 ),
                                 icon: const Icon(Icons.calendar_month_rounded,
                                     size: 15, color: AppColors.textPrimary),
@@ -706,7 +725,6 @@ void showDeviceServiceSheet(
                                         color: AppColors.textPrimary)),
                               ),
                             ],
-                            */
                           ],
                         );
                       },
@@ -729,42 +747,54 @@ Future<bool> _submitServiceTicket(
   required String name,
   String? availableTime,
 }) async {
+  final homeId = device.homeId;
+if (homeId == null || homeId.isEmpty) {
+  ScaffoldMessenger.of(context)
+      .showSnackBar(const SnackBar(content: Text(AppStrings.noHomeSelected)));
+  return false;
+}
   final providerMobile = (provider['mobile'] ?? provider['phone'])?.toString();
   if (providerMobile == null || providerMobile.isEmpty || providerMobile == 'N/A') {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('This provider has no contact number on file.')));
+    ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This provider has no contact number on file.')));
     return false;
   }
 
   final label = device.brand.isNotEmpty && device.brand.toUpperCase() != 'N/A'
       ? '${device.brand} ${device.product}'
       : device.product;
+  final warrantyNote = device.isUnderWarranty ? 'Under warranty' : 'Out of warranty';
 
   try {
     final response = await ApiClient.post(ApiConfig.createServiceTicketUrl, body: {
       'customerName': name.isNotEmpty ? name : 'Customer',
       'cust_number': ApiConfig.stripCountryCode(mobileNumber),
       'address': device.homeAddress,
-      'description': '$label — Out of warranty. Room: ${device.roomName}.',
+      'description': '$label — $warrantyNote. Room: ${device.roomName}.',
       'providerMobile': providerMobile,
+      'homeId': homeId,
       if (availableTime != null && availableTime.trim().isNotEmpty)
         'availableTime': availableTime.trim(),
     });
     if (!context.mounted) return false;
 
     if (response.statusCode == 200 || response.statusCode == 201) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Service booked ✅ — the provider will reach out shortly.')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Service booked ✅ — the provider will reach out shortly.')));
       return true;
     }
-    final data = jsonDecode(response.body);
-    ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(data['message']?.toString() ?? 'Could not book this provider.')));
+    String msg = 'Could not book this provider.';
+    try {
+      final data = jsonDecode(response.body);
+      msg = data['message']?.toString() ?? msg;
+    } catch (_) {}
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     return false;
   } catch (err) {
     debugPrint('❌ Create ticket error: $err');
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(AppStrings.networkError)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text(AppStrings.networkError)));
     }
     return false;
   }
@@ -835,21 +865,18 @@ void _openBookingDialog(
     ),
   );
 }
+
 /// Background prefetch: providers fetch panni cache pannum (UI illa).
 /// Success na true, offline/error na false.
 Future<bool> prefetchNearbyProviders(DeviceEntry e) async {
   try {
-        final response =
+    final response =
         await ApiClient.post(ApiConfig.nearbyServiceUrl, body: _nearbyBody(e));
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
       if (data['success'] == true) {
-        final raw = data['data'];
-        final List<dynamic> rawList =
-            raw == null ? <dynamic>[] : (raw is List ? raw : [raw]);
-        final list =
-            rawList.map((x) => Map<String, dynamic>.from(x as Map)).toList();
-                _saveNearbyCache(e, list);
+        final list = _parseProviders(data);
+        _saveNearbyCache(e, list);
         return true;
       }
     }

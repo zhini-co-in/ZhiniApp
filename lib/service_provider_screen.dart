@@ -2,15 +2,20 @@ import 'dart:convert';
 import 'theme/app_theme.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:geocoding/geocoding.dart';
 import 'constants/api_config.dart';
 import 'service_provider_dashboard.dart';
 import 'login_screen.dart';
+import 'map_picker_screen.dart';
 import 'services/api_client.dart';
 import 'services/device_id_service.dart';
-import 'services/session_manager.dart'; 
+import 'services/location_helper.dart';
+import 'services/session_manager.dart';
 
 class ServiceProviderOnboardingScreen extends StatefulWidget {
   final String mobileNumber;
@@ -72,7 +77,16 @@ class _ServiceProviderOnboardingScreenState
   final Map<String, Set<String>> _selectedSubs = {};
 
   double _workingRangeKm = 1;
+  final TextEditingController _rangeController =
+      TextEditingController(text: '1');
   bool _isSubmitting = false;
+
+  // Pin location (map pick / current location / confirmed pin)
+  double? _pinLat;
+  double? _pinLng;
+  String _pinKey = '';
+  bool _isFetchingLocation = false;
+  bool _isConfirmingPin = false;
 
   // User record already created in this session (retry la thirumba create
   // aagaama irukka).
@@ -88,6 +102,9 @@ class _ServiceProviderOnboardingScreenState
     return '$firstName${DateTime.now().year}';
   }
 
+  String _addressKey() =>
+      '${_addressController.text.trim()}|${_pincodeController.text.trim()}';
+
   @override
   void dispose() {
     _pageController.dispose();
@@ -96,6 +113,7 @@ class _ServiceProviderOnboardingScreenState
     _pincodeController.dispose();
     _gstinController.dispose();
     _othersController.dispose();
+    _rangeController.dispose();
     super.dispose();
   }
 
@@ -122,9 +140,9 @@ class _ServiceProviderOnboardingScreenState
       ),
     );
 
-        if (confirm == true && mounted) {
-      await SessionManager.clearSession(); // NEW
-      await FirebaseAuth.instance.signOut(); // NEW (optional, but recommended)
+    if (confirm == true && mounted) {
+      await SessionManager.clearSession();
+      await FirebaseAuth.instance.signOut();
       if (!mounted) return;
       Navigator.pushAndRemoveUntil(
         context,
@@ -145,6 +163,175 @@ class _ServiceProviderOnboardingScreenState
     }
   }
 
+  // ---------------- Location / Map pin ----------------
+
+  Future<({String address, String pincode})> _resolveFromPosition(
+      Position position) async {
+    try {
+      final placemarks =
+          await placemarkFromCoordinates(position.latitude, position.longitude);
+      if (placemarks.isNotEmpty) {
+        final p = placemarks.first;
+        final bits = [p.subLocality, p.locality ?? p.subAdministrativeArea]
+            .where((e) => e != null && e.isNotEmpty)
+            .toSet()
+            .join(', ');
+        if (bits.isNotEmpty) {
+          return (address: bits, pincode: p.postalCode ?? '');
+        }
+      }
+    } catch (e) {
+      debugPrint('❌ Reverse geocode error: $e');
+    }
+    return (
+      address:
+          'Lat ${position.latitude.toStringAsFixed(4)}, Lng ${position.longitude.toStringAsFixed(4)}',
+      pincode: ''
+    );
+  }
+
+  /// "Use current location" -> address + pincode autofill + pin save.
+  Future<void> _useCurrentLocation() async {
+    setState(() => _isFetchingLocation = true);
+    try {
+      final position = await LocationHelper.current(
+        forceRefresh: true,
+        accuracy: LocationAccuracy.high,
+      );
+      if (position == null) {
+        throw Exception(LocationHelper.messageFor(LocationHelper.lastFailure));
+      }
+      final r = await _resolveFromPosition(position);
+      _addressController.text = r.address;
+      if (r.pincode.isNotEmpty) _pincodeController.text = r.pincode;
+      _pinLat = position.latitude;
+      _pinLng = position.longitude;
+      _pinKey = _addressKey();
+      if (!mounted) return;
+      _showSnack('Address filled from current location. Please review.');
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack(e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _isFetchingLocation = false);
+    }
+  }
+
+  /// "Pick on map" -> pin pannitu form autofill.
+  Future<void> _pickOnMap() async {
+    final loc = await Navigator.push<PickedLocation>(
+      context,
+      MaterialPageRoute(builder: (_) => const MapPickerScreen()),
+    );
+    if (loc == null || !mounted) return;
+
+    String area = loc.address;
+    try {
+      final list = await placemarkFromCoordinates(loc.lat, loc.lng);
+      if (list.isNotEmpty) {
+        final p = list.first;
+        final bits = [p.subLocality, p.locality ?? p.subAdministrativeArea]
+            .where((e) => e != null && e.isNotEmpty)
+            .toSet()
+            .join(', ');
+        if (bits.isNotEmpty) area = bits;
+      }
+    } catch (e) {
+      debugPrint('❌ Map reverse geocode error: $e');
+    }
+
+    _addressController.text = area;
+    if (loc.pincode.isNotEmpty) _pincodeController.text = loc.pincode;
+    _pinLat = loc.lat;
+    _pinLng = loc.lng;
+    _pinKey = _addressKey();
+    if (!mounted) return;
+    _showSnack('Location set from map. Please review.');
+  }
+
+  // Free fallback geocoder (OpenStreetMap Nominatim)
+  Future<List<double>?> _nominatimLookup(String query) async {
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
+        'q': query,
+        'format': 'json',
+        'limit': '1',
+        'countrycodes': 'in',
+      });
+      final res = await http
+          .get(uri, headers: {'User-Agent': 'com.zhini.mobile'})
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      final list = jsonDecode(res.body);
+      if (list is List && list.isNotEmpty) {
+        final lat = double.tryParse(list.first['lat'].toString());
+        final lon = double.tryParse(list.first['lon'].toString());
+        if (lat != null && lon != null) return [lat, lon];
+      }
+    } catch (e) {
+      debugPrint('❌ Nominatim error: $e');
+    }
+    return null;
+  }
+
+  /// Typed address-ku pin potu map kaattum. User adjust pannitu confirm pannuvaanga.
+  Future<PickedLocation?> _confirmPinOnMap() async {
+    final address = _addressController.text.trim();
+    final pincode = _pincodeController.text.trim();
+
+    double? lat;
+    double? lng;
+
+    if (_pinLat != null && _pinLng != null && _pinKey == _addressKey()) {
+      lat = _pinLat;
+      lng = _pinLng;
+    } else {
+      final queries = <String>[
+        '$address $pincode, India',
+        '$address, India',
+        '$pincode, India',
+      ];
+
+      // 1) Phone geocoder
+      for (final q in queries) {
+        try {
+          final found = await locationFromAddress(q);
+          if (found.isNotEmpty) {
+            lat = found.first.latitude;
+            lng = found.first.longitude;
+            break;
+          }
+        } catch (e) {
+          debugPrint('❌ Forward geocode error: $e');
+        }
+      }
+
+      // 2) Nominatim fallback
+      if (lat == null || lng == null) {
+        for (final q in queries) {
+          final p = await _nominatimLookup(q);
+          if (p != null) {
+            lat = p[0];
+            lng = p[1];
+            break;
+          }
+        }
+      }
+    }
+
+    if (!mounted) return null;
+    return Navigator.push<PickedLocation>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MapPickerScreen(
+          initialLat: lat,
+          initialLng: lng,
+          useGpsIfNoStart: false,
+        ),
+      ),
+    );
+  }
+
   // ---------------- Step navigation ----------------
 
   void _goToStep(int step) {
@@ -156,7 +343,9 @@ class _ServiceProviderOnboardingScreenState
     );
   }
 
-  void _onContinueFromStep1() {
+  Future<void> _onContinueFromStep1() async {
+    if (_isConfirmingPin) return;
+
     if (_nameController.text.trim().isEmpty) {
       _showSnack('Please enter your name');
       return;
@@ -178,6 +367,29 @@ class _ServiceProviderOnboardingScreenState
       _showSnack('Please specify your service in "Others"');
       return;
     }
+
+    final range = int.tryParse(_rangeController.text.trim());
+    if (range == null || range < 1) {
+      _showSnack('Please enter your working range in km');
+      return;
+    }
+    _workingRangeKm = range.toDouble();
+
+    // Confirm exact shop location with a pin on the map.
+    setState(() => _isConfirmingPin = true);
+    final pin = await _confirmPinOnMap();
+    if (!mounted) return;
+    setState(() => _isConfirmingPin = false);
+
+    if (pin == null) return; // user map-la back pannitaanga
+
+    _pinLat = pin.lat;
+    _pinLng = pin.lng;
+    if (pin.pincode.isNotEmpty && pin.pincode.length == 6) {
+      _pincodeController.text = pin.pincode;
+    }
+    _pinKey = _addressKey();
+
     _goToStep(1);
   }
 
@@ -215,6 +427,10 @@ class _ServiceProviderOnboardingScreenState
           'mobile': _plainMobile,
           'address': fullAddress,
           'pincode': pincode,
+          if (_pinLat != null && _pinLng != null) ...{
+            'latitude': _pinLat,
+            'longitude': _pinLng,
+          },
           'role': 'service_provider',
           'PlatformInfo': {
             'device': {
@@ -249,7 +465,7 @@ class _ServiceProviderOnboardingScreenState
     try {
       // Step A: user record illa na mudhalla adhai create pannu.
       if (widget.createUserFirst && !_userCreated) {
-                final homeId = await _createUserRecord();
+        final homeId = await _createUserRecord();
         if (homeId == null) {
           if (mounted) {
             _showSnack('Could not create your account. Please try again.');
@@ -257,52 +473,58 @@ class _ServiceProviderOnboardingScreenState
           return;
         }
         _userCreated = true;
-        _createdHomeId = homeId; // NEW
+        _createdHomeId = homeId;
       }
 
-// Step B: service provider create.
-// Skills + sub-services ellame oru comma-separated list ah
-final finalExpertise = <String>{}; // Set -> duplicate varaadhu
+      // Step B: service provider create.
+      // Skills + sub-services ellame oru comma-separated list ah
+      final finalExpertise = <String>{}; // Set -> duplicate varaadhu
 
-// 1) Selected skills (Others thavira)
-finalExpertise.addAll(
-  _selectedAppliances.where((e) => e != 'Others'),
-);
+      // 1) Selected skills (Others thavira)
+      finalExpertise.addAll(
+        _selectedAppliances.where((e) => e != 'Others'),
+      );
 
-// 2) Selected sub-services (skill select panna mattum)
-for (final entry in _selectedSubs.entries) {
-  if (_selectedAppliances.contains(entry.key)) {
-    finalExpertise.addAll(entry.value);
-  }
-}
+      // 2) Selected sub-services (skill select panna mattum)
+      for (final entry in _selectedSubs.entries) {
+        if (_selectedAppliances.contains(entry.key)) {
+          finalExpertise.addAll(entry.value);
+        }
+      }
 
-// 3) Others la type pannadhu
-if (_selectedAppliances.contains('Others')) {
-  finalExpertise.addAll(
-    _othersController.text
-        .split(',')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty),
-  );
-}
+      // 3) Others la type pannadhu
+      if (_selectedAppliances.contains('Others')) {
+        finalExpertise.addAll(
+          _othersController.text
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty),
+        );
+      }
 
-final subMap = {
-  for (final e in _selectedSubs.entries)
-    if (_selectedAppliances.contains(e.key) && e.value.isNotEmpty)
-      e.key: e.value.toList(),
-};
+      final subMap = {
+        for (final e in _selectedSubs.entries)
+          if (_selectedAppliances.contains(e.key) && e.value.isNotEmpty)
+            e.key: e.value.toList(),
+      };
 
       final uri = Uri.parse(ApiConfig.createServiceProviderUrl);
-final request = http.MultipartRequest('POST', uri)
-  ..headers.addAll(await ApiClient.authHeaders())
-  ..fields['name'] = _nameController.text.trim()
-  ..fields['mobile'] = _plainMobile
-  ..fields['address'] = _addressController.text.trim()
-  ..fields['pincode'] = _pincodeController.text.trim()
-  ..fields['range'] = _workingRangeKm.round().toString()
-  // skills + sub-services + others ellame comma separated
-  ..fields['expertise'] = finalExpertise.join(',')
-  ..fields['subServices'] = jsonEncode(subMap);
+      final request = http.MultipartRequest('POST', uri)
+        ..headers.addAll(await ApiClient.authHeaders())
+        ..fields['name'] = _nameController.text.trim()
+        ..fields['mobile'] = _plainMobile
+        ..fields['address'] = _addressController.text.trim()
+        ..fields['pincode'] = _pincodeController.text.trim()
+        ..fields['range'] = _workingRangeKm.round().toString()
+        // skills + sub-services + others ellame comma separated
+        ..fields['expertise'] = finalExpertise.join(',')
+        ..fields['subServices'] = jsonEncode(subMap);
+
+      // Confirmed map pin -> backend uses these directly (no geocode fallback)
+      if (_pinLat != null && _pinLng != null) {
+        request.fields['latitude'] = _pinLat.toString();
+        request.fields['longitude'] = _pinLng.toString();
+      }
 
       if (_gstinController.text.trim().isNotEmpty) {
         request.fields['gstNumber'] = _gstinController.text.trim();
@@ -321,7 +543,7 @@ final request = http.MultipartRequest('POST', uri)
 
       if (!mounted) return;
 
-            if (response.statusCode == 201 || response.statusCode == 200) {
+      if (response.statusCode == 201 || response.statusCode == 200) {
         if (widget.createUserFirst) {
           // Puthu user: session ippo dhaan create aagudhu
           final pincode = _pincodeController.text.trim();
@@ -461,7 +683,46 @@ final request = http.MultipartRequest('POST', uri)
                 counterText: '',
               ),
             ),
-            const SizedBox(height: 20),
+
+            // ── Map pin / current location ──
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: (_isFetchingLocation || _isConfirmingPin)
+                    ? null
+                    : _pickOnMap,
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  side: BorderSide(color: AppColors.primary),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
+                ),
+                icon: Icon(Icons.map_outlined,
+                    size: 18, color: AppColors.primary),
+                label: Text('Pick shop location on map',
+                    style: TextStyle(color: AppColors.primary)),
+              ),
+            ),
+            Align(
+              alignment: Alignment.center,
+              child: TextButton.icon(
+                onPressed: (_isFetchingLocation || _isConfirmingPin)
+                    ? null
+                    : _useCurrentLocation,
+                icon: _isFetchingLocation
+                    ? const SizedBox(
+                        height: 16,
+                        width: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(Icons.my_location,
+                        size: 18, color: AppColors.primary),
+                label: Text('Use current location',
+                    style: TextStyle(color: AppColors.primary)),
+              ),
+            ),
+
+            const SizedBox(height: 14),
             _label('Skills (select all that apply)'),
             const SizedBox(height: 10),
             Wrap(
@@ -535,25 +796,37 @@ final request = http.MultipartRequest('POST', uri)
               ),
             ),
             const SizedBox(height: 24),
-            _label('Working range'),
-            Center(
-              child: Text(
-                '${_workingRangeKm.round()} km',
-                style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 32,
-                    fontWeight: FontWeight.bold),
-              ),
-            ),
-            Slider(
-              value: _workingRangeKm,
-              min: 1,
-              max: 50,
-              divisions: 49,
-              activeColor: AppColors.primary,
-              inactiveColor: AppColors.textDisabled,
-              label: '${_workingRangeKm.round()} km',
-              onChanged: (value) => setState(() => _workingRangeKm = value),
+            _label('Working range (km)'),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                SizedBox(
+                  width: 90,
+                  child: TextField(
+                    controller: _rangeController,
+                    keyboardType: TextInputType.number,
+                    maxLength: 4,
+                    textAlign: TextAlign.center,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    style: TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    decoration: _fieldDecoration('km').copyWith(counterText: ''),
+                    onChanged: (v) {
+                      final n = int.tryParse(v);
+                      if (n != null && n >= 1) {
+                        setState(() => _workingRangeKm = n.toDouble());
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text('km',
+                    style: TextStyle(
+                        color: AppColors.textSecondary, fontSize: 16)),
+              ],
             ),
             const SizedBox(height: 12),
             _label('GSTIN (optional)'),
@@ -565,7 +838,11 @@ final request = http.MultipartRequest('POST', uri)
               decoration: _fieldDecoration('e.g. 22AAAAA0000A1Z5'),
             ),
             const SizedBox(height: 28),
-            _primaryButton('Continue', onPressed: _onContinueFromStep1),
+            _primaryButton(
+              'Continue',
+              onPressed: _isConfirmingPin ? null : _onContinueFromStep1,
+              loading: _isConfirmingPin,
+            ),
           ],
         ),
       ),

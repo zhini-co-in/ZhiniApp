@@ -1,9 +1,9 @@
 // lib/service_tab.dart
 //
 // "Service" screen — ticket list (with invoice-style billing popup, same
-// design as MyTicketsScreen) + a "quick book" grid for common service
-// categories. Also lets the customer cancel a still-open ticket with a
-// reason (bottom sheet, quick-reason chips + custom text).
+// design as MyTicketsScreen) + appliance services + a "quick book" grid for
+// common service categories. Also lets the customer cancel a still-open
+// ticket with a reason (bottom sheet, quick-reason chips + custom text).
 //
 // Quick book uses the shared HomeServices (same as Home tab) — pincode only.
 
@@ -53,14 +53,13 @@ class ServiceTab extends StatefulWidget {
 }
 
 class ServiceTabState extends State<ServiceTab> {
-  static const bool _comingSoon = true;
   bool _loading = true;
-   bool _loadedOnce = false;
+  bool _loadedOnce = false;
   String? _error;
   List<Map<String, dynamic>> _tickets = [];
   String _selectedFilter = 'all'; // 'all', 'open', 'in_progress', 'completed', 'cancelled'
   final Map<String, int> _quickBookCounts = {};
-    double? _gpsLat;
+  double? _gpsLat;
   double? _gpsLng;
 
   HomeModel? _myHome() {
@@ -107,7 +106,7 @@ class ServiceTabState extends State<ServiceTab> {
   @override
   void initState() {
     super.initState();
-    if (!_comingSoon) _fetchTickets();
+    _fetchTickets();
     _prefetchQuickBookCounts();
     LocationHelper.current().then((p) {
       if (p == null || !mounted) return;
@@ -117,38 +116,54 @@ class ServiceTabState extends State<ServiceTab> {
     });
   }
 
-  @override
-  void didUpdateWidget(covariant ServiceTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.pincode != widget.pincode ||
-        oldWidget.homeId != widget.homeId) {
-      setState(() => _quickBookCounts.clear());
-      _prefetchQuickBookCounts();
-    }
-  }
-
-  Future<void> refresh() async {
-    if (!mounted) return;
+@override
+void didUpdateWidget(covariant ServiceTab oldWidget) {
+  super.didUpdateWidget(oldWidget);
+  if (oldWidget.pincode != widget.pincode || oldWidget.homeId != widget.homeId) {
+    setState(() => _quickBookCounts.clear());
     _prefetchQuickBookCounts();
-    if (!_comingSoon) await _fetchTickets(silent: true);
   }
+  if (oldWidget.homeId != widget.homeId) {
+    _loadedOnce = false;
+    _fetchTickets();
+  }
+}
 
-  // ---------------------------------------------------------------------
-  // FETCH TICKETS
-  // ---------------------------------------------------------------------
-  Future<void> _fetchTickets({bool silent = false}) async {
-    // Spinner first load-ku mattum. Aprom list appadiye irukkum.
-    final showSpinner = !silent && !_loadedOnce;
-    if (showSpinner) {
+Future<void> refresh() async {
+  if (!mounted) return;
+  _prefetchQuickBookCounts();
+  await _fetchTickets(silent: true);
+}
+
+// ---------------------------------------------------------------------
+// FETCH TICKETS
+// ---------------------------------------------------------------------
+Future<void> _fetchTickets({bool silent = false}) async {
+  final homeId = widget.homeId;
+  if (homeId == null || homeId.isEmpty) {
+    if (mounted) {
       setState(() {
-        _loading = true;
+        _tickets = [];
+        _loading = false;
         _error = null;
       });
     }
+    return;
+  }
 
-    try {
-      final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
-      final response = await ApiClient.get(ApiConfig.customerBillingUrl(plainMobile));
+  // Spinner first load-ku mattum. Aprom list appadiye irukkum.
+  final showSpinner = !silent && !_loadedOnce;
+  if (showSpinner) {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+  }
+
+  try {
+    final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final response = await ApiClient.get(
+        ApiConfig.customerBillingUrl(plainMobile, homeId: homeId));
 
       debugPrint('🎫 Service tickets status: ${response.statusCode}');
 
@@ -223,7 +238,7 @@ class ServiceTabState extends State<ServiceTab> {
         ),
       );
 
-     if (ok) _fetchTickets(silent: true);// refresh list to reflect new status
+      if (ok) _fetchTickets(silent: true); // refresh list to reflect new status
     } catch (e) {
       debugPrint('❌ Cancel ticket error: $e');
       if (!mounted) return;
@@ -330,68 +345,68 @@ class ServiceTabState extends State<ServiceTab> {
         .join(' ');
   }
 
-String? _assignedPhone(Map<String, dynamic> t) {
-  final own = ApiConfig.stripCountryCode(widget.mobileNumber);
-  final v = t['assignedTo'];
+  String? _assignedPhone(Map<String, dynamic> t) {
+    final own = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final v = t['assignedTo'];
 
-  String? raw;
-  if (v is Map) {
-    raw = (v['phone'] ?? v['mobile'] ?? v['contactNumber'])?.toString();
-  } else {
-    raw = v?.toString();
+    String? raw;
+    if (v is Map) {
+      raw = (v['phone'] ?? v['mobile'] ?? v['contactNumber'])?.toString();
+    } else {
+      raw = v?.toString();
+    }
+
+    final s = raw?.trim();
+    if (s == null || s.isEmpty || s == 'null') return null;
+    if (ApiConfig.stripCountryCode(s) == own) return null;
+    return s;
   }
 
-  final s = raw?.trim();
-  if (s == null || s.isEmpty || s == 'null') return null;
-  if (ApiConfig.stripCountryCode(s) == own) return null;
-  return s;
-}
-
-Future<void> _callNumber(String number) async {
-  final cleaned = number.replaceAll(RegExp(r'[^0-9+]'), '');
-  final uri = Uri(scheme: 'tel', path: cleaned);
-  try {
-    final ok = await launchUrl(uri);
-    if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Could not open dialer'),
-          backgroundColor: AppColors.danger,
-        ),
-      );
-    }
-  } catch (e) {
-    debugPrint('❌ Call launch error: $e');
-  }
-}
-
-bool _isJunk(String? s) {
-  if (s == null) return true;
-  final v = s.trim().toLowerCase();
-  const junk = {'', 'n/a', 'na', 'null', 'none', '-', 'default', 'room', 'room default'};
-  return junk.contains(v);
-}
-
-String _serviceLabel(Map<String, dynamic> t) {
-  final sd = t['serviceDetails'];
-  if (sd is Map) {
-    final product = sd['product']?.toString();
-    final brand = sd['brand']?.toString();
-    if (!_isJunk(product)) {
-      return !_isJunk(brand) ? '$brand $product' : product!;
-    }
-    final desc = sd['description']?.toString();
-    if (!_isJunk(desc)) {
-      // "Voltas Water Dispenser — Out of warranty. Room: Default."
-      // -> "Voltas Water Dispenser"
-      final name = desc!.split('—').first.split(' - ').first.trim();
-      if (!_isJunk(name)) return name;
+  Future<void> _callNumber(String number) async {
+    final cleaned = number.replaceAll(RegExp(r'[^0-9+]'), '');
+    final uri = Uri(scheme: 'tel', path: cleaned);
+    try {
+      final ok = await launchUrl(uri);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Could not open dialer'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('❌ Call launch error: $e');
     }
   }
-  final billingProduct = t['billing'] is Map ? t['billing']['productName']?.toString() : null;
-  if (!_isJunk(billingProduct)) return billingProduct!;
-  return AppStrings.serviceRequest;
-}
+
+  bool _isJunk(String? s) {
+    if (s == null) return true;
+    final v = s.trim().toLowerCase();
+    const junk = {'', 'n/a', 'na', 'null', 'none', '-', 'default', 'room', 'room default'};
+    return junk.contains(v);
+  }
+
+  String _serviceLabel(Map<String, dynamic> t) {
+    final sd = t['serviceDetails'];
+    if (sd is Map) {
+      final product = sd['product']?.toString();
+      final brand = sd['brand']?.toString();
+      if (!_isJunk(product)) {
+        return !_isJunk(brand) ? '$brand $product' : product!;
+      }
+      final desc = sd['description']?.toString();
+      if (!_isJunk(desc)) {
+        // "Voltas Water Dispenser — Out of warranty. Room: Default."
+        // -> "Voltas Water Dispenser"
+        final name = desc!.split('—').first.split(' - ').first.trim();
+        if (!_isJunk(name)) return name;
+      }
+    }
+    final billingProduct = t['billing'] is Map ? t['billing']['productName']?.toString() : null;
+    if (!_isJunk(billingProduct)) return billingProduct!;
+    return AppStrings.serviceRequest;
+  }
 
   String? _formattedDate(Map<String, dynamic> t) {
     final raw = t['updatedAt']?.toString();
@@ -649,7 +664,7 @@ String _serviceLabel(Map<String, dynamic> t) {
           child: Container(
             decoration: BoxDecoration(
               color: AppColors.cardBg,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
             ),
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
             child: Column(
@@ -830,12 +845,9 @@ String _serviceLabel(Map<String, dynamic> t) {
   // -----------------------------------------------------------------
   // BUILD
   // -----------------------------------------------------------------
- @override
-Widget build(BuildContext context) {
-  // ignore: dead_code
-  if (_comingSoon) return _buildComingSoon();
-  // ignore: dead_code
-  return Scaffold(
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
       backgroundColor: AppColors.scaffoldBg,
       body: SafeArea(
         child: Column(
@@ -851,9 +863,15 @@ Widget build(BuildContext context) {
               child: RefreshIndicator(
                 color: AppColors.primary,
                 backgroundColor: AppColors.cardBg,
-                onRefresh: () => _fetchTickets(silent: true),
+                onRefresh: refresh,
                 child: _loading
-                    ? Center(child: CircularProgressIndicator(color: AppColors.primary))
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          const SizedBox(height: 120),
+                          Center(child: CircularProgressIndicator(color: AppColors.primary)),
+                        ],
+                      )
                     : ListView(
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
@@ -883,6 +901,8 @@ Widget build(BuildContext context) {
                                 )),
                           ],
                           const SizedBox(height: 12),
+                          _buildApplianceServices(),
+                          const SizedBox(height: 24),
                           _sectionHeader(AppStrings.quickBook),
                           const SizedBox(height: 10),
                           _buildQuickBookGrid(),
@@ -895,6 +915,7 @@ Widget build(BuildContext context) {
       ),
     );
   }
+
   // ---------- Appliance & Gadget Services (same cards as Devices tab) ----------
   Widget _buildApplianceServices() {
     return ValueListenableBuilder<List<Map<String, dynamic>>>(
@@ -951,63 +972,6 @@ Widget build(BuildContext context) {
       pincode: widget.pincode,
     );
   }
-
-  Widget _buildComingSoon() {
-  return Scaffold(
-    backgroundColor: AppColors.scaffoldBg,
-    body: SafeArea(
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(AppStrings.service,
-                          style: TextStyle(
-                              color: AppColors.textPrimary,
-                              fontSize: 20,
-                              fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 2),
-                      Text('Coming soon', style: AppText.caption),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // Filters: All / Open / In Progress / Completed / Cancelled -> disabled
-          IgnorePointer(
-            child: Opacity(opacity: 0.35, child: _filterChipsRow()),
-          ),
-
-                    Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const _ComingSoonCard(),
-                  const SizedBox(height: 24),
-                  _buildApplianceServices(),
-                  const SizedBox(height: 24),
-                  _sectionHeader(AppStrings.quickBook),
-                  const SizedBox(height: 10),
-                  _buildQuickBookGrid(),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
-}
 
   Widget _buildHeader() {
     final city = widget.address.split(',').first.trim();
@@ -1126,42 +1090,42 @@ Widget build(BuildContext context) {
             ],
           ),
           if (phone != null || date != null) ...[
-  const SizedBox(height: 10),
-  Row(
-    children: [
-      if (phone != null)
-        InkWell(
-          borderRadius: BorderRadius.circular(6),
-          onTap: () => _callNumber(phone),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+            const SizedBox(height: 10),
+            Row(
               children: [
-                Icon(Icons.call_rounded, size: 14, color: AppColors.primary),
-                const SizedBox(width: 5),
-                Text(
-                  phone,
-                  style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    decoration: TextDecoration.underline,
+                if (phone != null)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => _callNumber(phone),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.call_rounded, size: 14, color: AppColors.primary),
+                          const SizedBox(width: 5),
+                          Text(
+                            phone,
+                            style: TextStyle(
+                              color: AppColors.primary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              decoration: TextDecoration.underline,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                if (phone != null && date != null) const SizedBox(width: 14),
+                if (date != null) ...[
+                  Icon(Icons.event_rounded, size: 14, color: AppColors.textMuted),
+                  const SizedBox(width: 5),
+                  Text(date, style: AppText.caption),
+                ],
               ],
             ),
-          ),
-        ),
-      if (phone != null && date != null) const SizedBox(width: 14),
-      if (date != null) ...[
-        Icon(Icons.event_rounded, size: 14, color: AppColors.textMuted),
-        const SizedBox(width: 5),
-        Text(date, style: AppText.caption),
-      ],
-    ],
-  ),
-],
+          ],
 
           // ---- Bottom action row: bill total (left) + cancel pill (right) ----
           if (hasBill || isCancellable) ...[
@@ -1209,7 +1173,7 @@ Widget build(BuildContext context) {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.close_rounded, size: 13, color: AppColors.danger),
-                          SizedBox(width: 4),
+                          const SizedBox(width: 4),
                           Text(AppStrings.cancel,
                               style: TextStyle(
                                   color: AppColors.danger, fontSize: 12, fontWeight: FontWeight.w700)),
@@ -1246,7 +1210,7 @@ Widget build(BuildContext context) {
         final type = cat['type'] as String;
         final count = _quickBookCounts[type];
         final color = cat['color'] as Color;
-                return InkWell(
+        return InkWell(
           onTap: () => HomeServices.openSheet(
             context,
             cat,
@@ -1335,157 +1299,4 @@ class _BillBreakdown {
         gstAmount: 0,
         total: 0,
       );
-}
-// ---------------------------------------------------------------------------
-// Premium "Coming Soon" card
-// ---------------------------------------------------------------------------
-class _ComingSoonCard extends StatefulWidget {
-  const _ComingSoonCard();
-
-  @override
-  State<_ComingSoonCard> createState() => _ComingSoonCardState();
-}
-
-class _ComingSoonCardState extends State<_ComingSoonCard>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulse = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1800),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  Widget _feature(IconData icon, String text) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: AppColors.primary.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, size: 18, color: AppColors.primary),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(text,
-                style: TextStyle(
-                    color: AppColors.textSecondary,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500)),
-          ),
-          Icon(Icons.lock_outline_rounded,
-              size: 15, color: AppColors.textFaint),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(22, 32, 22, 26),
-      decoration: BoxDecoration(
-        color: AppColors.cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primary.withValues(alpha: 0.08),
-            blurRadius: 30,
-            offset: const Offset(0, 12),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          // ---- Glowing icon ----
-          AnimatedBuilder(
-            animation: _pulse,
-            builder: (_, child) {
-              final t = _pulse.value;
-              return Container(
-                width: 96,
-                height: 96,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      AppColors.primary.withValues(alpha: 0.25),
-                      AppColors.primary.withValues(alpha: 0.05),
-                    ],
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.primary.withValues(alpha: 0.12 + 0.18 * t),
-                      blurRadius: 18 + 22 * t,
-                      spreadRadius: 2 + 4 * t,
-                    ),
-                  ],
-                ),
-                child: child,
-              );
-            },
-            child: Icon(Icons.auto_awesome_rounded,
-                size: 42, color: AppColors.primary),
-          ),
-          const SizedBox(height: 22),
-
-          // ---- Coming soon pill ----
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-            decoration: BoxDecoration(
-              color: AppColors.primary.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.schedule_rounded, size: 13, color: AppColors.primary),
-                const SizedBox(width: 5),
-                Text('COMING SOON',
-                    style: TextStyle(
-                        color: AppColors.primary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.2)),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          Text('ZHINI Services',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          Text(
-            'We\'re putting the finishing touches on something special. '
-            'ZHINI Services will be live as soon as possible.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                color: AppColors.textMuted, fontSize: 13.5, height: 1.5),
-          ),
-        ],
-      ),
-    );
-  }
 }

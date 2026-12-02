@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'constants/app_strings.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 import 'address_screen.dart';
 import 'constants/api_config.dart';
 import 'models/home_model.dart';
@@ -52,7 +53,7 @@ class HomeTab extends StatefulWidget {
   final String address;
   final String pincode;
   final String name;
-    final ValueChanged<String>? onNameChanged;
+  final ValueChanged<String>? onNameChanged;
   final ScanRequest? onScanTap;
   final VoidCallback? onProfileTap;
   final ValueChanged<bool>? onHomeStatusChanged;
@@ -65,7 +66,7 @@ class HomeTab extends StatefulWidget {
     required this.mobileNumber,
     required this.address,
     required this.pincode,
-     this.name = '',
+    this.name = '',
     this.onNameChanged,
     this.onScanTap,
     this.onProfileTap,
@@ -145,7 +146,7 @@ class HomeTabState extends State<HomeTab> {
   // True while the background "cache every appliance's providers" job runs.
   bool _prefetching = false;
 
-    String get _countsKey =>
+  String get _countsKey =>
       'serviceCounts:${_hasRegisteredHome ? (_currentHomeId ?? _currentPincode) : 'gps'}';
 
   // Last known counts (offline-ku).
@@ -204,7 +205,7 @@ class HomeTabState extends State<HomeTab> {
     _bannerTimer?.cancel();
     _bannerTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       if (!mounted || !_bannerController.hasClients) return;
-            final count = BannerLoader.banners.value.length;
+      final count = BannerLoader.banners.value.length;
       if (count == 0) return;
       final next = (_bannerIndex + 1) % count;
       _bannerController.animateToPage(
@@ -227,15 +228,16 @@ class HomeTabState extends State<HomeTab> {
   void initState() {
     super.initState();
     ApplianceServicesLoader.load().then((_) {
-  if (mounted) _prefetchAllApplianceProviders();
-});
+      if (mounted) _prefetchAllApplianceProviders();
+    });
     applianceAddRequest.addListener(_onApplianceAddRequest);
     _loadCachedCounts();
     _fetchAppliances();
+    _fetchLatestTickets();
     _prefetchServiceCounts();
     _loadGps();
     _startBannerTimer();
-        BannerLoader.load();
+    BannerLoader.load();
   }
 
   void _onApplianceAddRequest() {
@@ -257,26 +259,301 @@ class HomeTabState extends State<HomeTab> {
     if (!mounted) return;
     _notifySelectedHome();
     _prefetchServiceCounts();
+    _fetchLatestTickets();
   }
 
   // Pull-to-refresh handler.
-  Future<void> _silentRefresh() async {
-    if (_refreshing) return;
-    if (mounted) setState(() => _refreshing = true);
-    try {
-      if (_currentHomeId != null) {
-        await _fetchAppliances(homeId: _currentHomeId);
-      } else {
-        await _fetchAppliances();
-      }
-    } finally {
-      if (mounted) setState(() => _refreshing = false);
+Future<void> _silentRefresh() async {
+  if (_refreshing) return;
+  if (mounted) setState(() => _refreshing = true);
+  try {
+    if (_currentHomeId != null) {
+      await _fetchAppliances(homeId: _currentHomeId);
+    } else {
+      await _fetchAppliances();
     }
+    await _fetchLatestTickets();
+  } finally {
+    if (mounted) setState(() => _refreshing = false);
   }
+}
 
   void _snack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // ---------------------------------------------------------------------
+  // LATEST SERVICE TICKETS (shown under the banner, newest 2)
+  // ---------------------------------------------------------------------
+  List<Map<String, dynamic>> _latestTickets = [];
+
+Future<void> _fetchLatestTickets() async {
+  final homeId = _currentHomeId;
+  if (homeId == null || homeId.isEmpty) {
+    if (mounted && _latestTickets.isNotEmpty) {
+      setState(() => _latestTickets = []);
+    }
+    return;
+  }
+  try {
+    final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final response = await ApiClient.get(
+        ApiConfig.customerBillingUrl(plainMobile, homeId: homeId));
+    if (response.statusCode != 200) return;
+    final data = jsonDecode(response.body);
+    if (data['success'] != true) return;
+
+    final raw = data['data'];
+    final List rawList = raw is List ? raw : (raw == null ? [] : [raw]);
+    final tickets =
+        rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+    DateTime when(Map<String, dynamic> t) =>
+        DateTime.tryParse((t['createdAt'] ?? t['updatedAt'])?.toString() ?? '') ??
+        DateTime.fromMillisecondsSinceEpoch(0);
+    tickets.sort((a, b) => when(b).compareTo(when(a))); // newest first
+
+    if (!mounted || homeId != _currentHomeId) return; // stale response ignore
+    setState(() => _latestTickets = tickets.take(2).toList());
+  } catch (e) {
+    debugPrint('❌ Latest tickets error: $e');
+  }
+}
+
+  String _tStatus(Map<String, dynamic> t) =>
+      (t['status'] ?? t['billing']?['status'])?.toString().trim().toLowerCase() ?? 'unknown';
+
+  Color _tColor(String s) {
+    switch (s) {
+      case 'completed':
+      case 'closed':
+      case 'resolved':
+      case 'paid':
+        return AppColors.success;
+      case 'in_progress':
+      case 'in progress':
+      case 'assigned':
+      case 'accepted':
+        return AppColors.primary;
+      case 'cancelled':
+      case 'canceled':
+      case 'rejected':
+        return AppColors.danger;
+      case 'new':
+      case 'open':
+      case 'pending':
+        return AppColors.warning;
+      default:
+        return AppColors.textMuted;
+    }
+  }
+
+  bool _tActive(String s) => const {
+        'new',
+        'open',
+        'pending',
+        'in_progress',
+        'in progress',
+        'assigned',
+        'accepted',
+      }.contains(s);
+
+  String _tStatusLabel(String s) {
+    if (s.isEmpty || s == 'unknown') return AppStrings.statusUnknown;
+    return s
+        .replaceAll('_', ' ')
+        .split(' ')
+        .map((w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
+        .join(' ')
+        .toUpperCase();
+  }
+
+  bool _tJunk(String? s) {
+    if (s == null) return true;
+    const junk = {'', 'n/a', 'na', 'null', 'none', '-', 'default', 'room', 'room default'};
+    return junk.contains(s.trim().toLowerCase());
+  }
+
+  String _tLabel(Map<String, dynamic> t) {
+    final sd = t['serviceDetails'];
+    if (sd is Map) {
+      final product = sd['product']?.toString();
+      final brand = sd['brand']?.toString();
+      if (!_tJunk(product)) return !_tJunk(brand) ? '$brand $product' : product!;
+      final desc = sd['description']?.toString();
+      if (!_tJunk(desc)) {
+        final n = desc!.split('—').first.split(' - ').first.trim();
+        if (!_tJunk(n)) return n;
+      }
+    }
+    final bp = t['billing'] is Map ? t['billing']['productName']?.toString() : null;
+    if (!_tJunk(bp)) return bp!;
+    return AppStrings.serviceRequest;
+  }
+
+  String? _tPhone(Map<String, dynamic> t) {
+    final own = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final v = t['assignedTo'];
+    final raw = v is Map
+        ? (v['phone'] ?? v['mobile'] ?? v['contactNumber'])?.toString()
+        : v?.toString();
+    final s = raw?.trim();
+    if (s == null || s.isEmpty || s == 'null') return null;
+    if (ApiConfig.stripCountryCode(s) == own) return null;
+    return s;
+  }
+
+  String? _tDate(Map<String, dynamic> t) {
+    final d = DateTime.tryParse((t['updatedAt'] ?? t['createdAt'])?.toString() ?? '');
+    if (d == null) return null;
+    const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${d.day} ${m[d.month - 1]} ${d.year}';
+  }
+
+  Future<void> _callTech(String number) async {
+    try {
+      await launchUrl(
+          Uri(scheme: 'tel', path: number.replaceAll(RegExp(r'[^0-9+]'), '')));
+    } catch (e) {
+      _snack('Could not open dialer');
+    }
+  }
+
+  // ── Latest tickets section ──
+  Widget _buildLatestTickets() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text('My Service Requests', style: AppText.lightSectionTitle),
+            ),
+            TextButton(
+              onPressed: () => widget.onOpenServices?.call(), // -> Service tab
+              child: Text('See All', style: AppText.lightLink),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        for (int i = 0; i < _latestTickets.length; i++)
+          Padding(
+            padding: EdgeInsets.only(bottom: i == _latestTickets.length - 1 ? 0 : 12),
+            child: _homeTicketCard(_latestTickets[i]),
+          ),
+      ],
+    );
+  }
+
+  Widget _homeTicketCard(Map<String, dynamic> t) {
+    final status = _tStatus(t);
+    final color = _tColor(status);
+    final ticketId = t['ticketId']?.toString();
+    final phone = _tPhone(t);
+    final date = _tDate(t);
+    final hasBill = t['billing'] is Map;
+    final canCall = phone != null && _tActive(status);
+
+    return GestureDetector(
+      onTap: () => widget.onOpenServices?.call(), // card tap -> Service tab
+      child: Container(
+        decoration: AppDecor.lightCard(),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(height: 3, color: color), // status accent bar
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: color.withValues(alpha: 0.35)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(_tStatusLabel(status),
+                                  style: TextStyle(
+                                      color: color,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.3)),
+                            ],
+                          ),
+                        ),
+                        const Spacer(),
+                        if (date != null) Text(date, style: AppText.lightCaption),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(_tLabel(t),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.lightCardTitle),
+                    if (ticketId != null && ticketId.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(AppStrings.ticketNumber(ticketId), style: AppText.lightCaption),
+                    ],
+                    if (canCall || hasBill) ...[
+                      const SizedBox(height: 12),
+                      Divider(height: 1, color: AppColors.lightBorder),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (hasBill)
+                            Row(
+                              children: [
+                                Icon(Icons.receipt_long_rounded,
+                                    size: 15, color: AppColors.lightTextMuted),
+                                const SizedBox(width: 5),
+                                Text('Invoice', style: AppText.lightCaption),
+                              ],
+                            ),
+                          if (hasBill && canCall) const SizedBox(width: 18),
+                          if (canCall)
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _callTech(phone),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.call_rounded, size: 15, color: AppColors.success),
+                                  const SizedBox(width: 5),
+                                  Text('Call Tech',
+                                      style: TextStyle(
+                                          color: AppColors.success,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700)),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   // ---------------------------------------------------------------------
@@ -305,7 +582,7 @@ class HomeTabState extends State<HomeTab> {
     if (_homes.isEmpty) return; // wait until homes are loaded
 
     // Location: pincode irundha pincode, illa na GPS.
-           final pin = _currentPincode;
+    final pin = _currentPincode;
     final usePin = pin.isNotEmpty;
     final lat = _searchLat;
     final lng = _searchLng;
@@ -337,7 +614,7 @@ class HomeTabState extends State<HomeTab> {
       for (int i = 0; i < list.length; i += 4) {
         if (!mounted) return;
         final results = await Future.wait(list.skip(i).take(4).map((n) {
-                    return prefetchNearbyProviders(DeviceEntry(
+          return prefetchNearbyProviders(DeviceEntry(
             homeId: _currentHomeId,
             homeAddress: _currentAddress,
             pincode: usePin ? pin : '',
@@ -457,8 +734,8 @@ class HomeTabState extends State<HomeTab> {
               'id': (h['_id'] ?? h['id'])?.toString(),
               'address': h['address']?.toString() ?? widget.address,
               'pincode': h['pincode']?.toString() ?? widget.pincode,
-                            'homeName': h['homeName']?.toString(),
-                                          'latitude': h['latitude'],
+              'homeName': h['homeName']?.toString(),
+              'latitude': h['latitude'],
               'longitude': h['longitude'],
               'rooms': rooms,
               'roomIds': roomIds,
@@ -503,9 +780,10 @@ class HomeTabState extends State<HomeTab> {
               _restoreSelection();
               _loading = false;
             });
-                        // Homes are loaded -> coordinates known -> counts + provider cache.
+            // Homes are loaded -> coordinates known -> counts + provider cache.
             _prefetchServiceCounts();
             _prefetchAllApplianceProviders();
+            _fetchLatestTickets();
           }
           return;
         }
@@ -555,8 +833,8 @@ class HomeTabState extends State<HomeTab> {
           'id': home['id'],
           'address': home['address'],
           'pincode': home['pincode'],
-           'homeName': home['homeName'],
-                     'latitude': home['latitude'],
+          'homeName': home['homeName'],
+          'latitude': home['latitude'],
           'longitude': home['longitude'],
           'rooms': roomsIn.map((k, v) => MapEntry(k, List<Map<String, dynamic>>.from(v))),
           'roomIds': Map<String, String>.from(roomIdsIn),
@@ -667,7 +945,7 @@ class HomeTabState extends State<HomeTab> {
               ? '${roomKey[0].toUpperCase()}${roomKey.substring(1)}'
               : roomKey,
           raw: item,
-                    latitude: _searchLat,
+          latitude: _searchLat,
           longitude: _searchLng,
         ));
       }
@@ -683,11 +961,13 @@ class HomeTabState extends State<HomeTab> {
     final p = _currentHome?['pincode']?.toString().trim() ?? '';
     return p.isNotEmpty ? p : widget.pincode;
   }
-    double? get _currentHomeLat =>
+
+  double? get _currentHomeLat =>
       double.tryParse(_currentHome?['latitude']?.toString() ?? '');
   double? get _currentHomeLng =>
       double.tryParse(_currentHome?['longitude']?.toString() ?? '');
-        // Registered home -> home oda saved lat/lng (illana GPS). Register aagala -> GPS.
+
+  // Registered home -> home oda saved lat/lng (illana GPS). Register aagala -> GPS.
   double? get _searchLat =>
       _hasRegisteredHome ? (_currentHomeLat ?? _lat) : _lat;
   double? get _searchLng =>
@@ -706,7 +986,7 @@ class HomeTabState extends State<HomeTab> {
     widget.onSelectedHomeChanged?.call(id, addr, pin);
   }
 
-    String _homeLabel(Map<String, dynamic> home, int index) {
+  String _homeLabel(Map<String, dynamic> home, int index) {
     final saved = home['homeName']?.toString().trim() ?? '';
     if (saved.isNotEmpty && saved.toLowerCase() != 'default home') return saved;
     final address = home['address']?.toString() ?? '';
@@ -849,7 +1129,7 @@ class HomeTabState extends State<HomeTab> {
   //  REGISTER flow : user has only the Guest/"Default" home -> UPDATE it.
   //  ADD-HOME flow : user already has a registered home -> CREATE a new one.
   // ---------------------------------------------------------------------
- void _openAddHomeDialog() async {
+  void _openAddHomeDialog() async {
     final bool isRegisterFlow = !_hasRegisteredHome;
 
     String? existingDefaultId;
@@ -871,7 +1151,7 @@ class HomeTabState extends State<HomeTab> {
 
     if (result == null || !mounted) return;
 
-        final newAddress = result['address']?.toString() ?? '';
+    final newAddress = result['address']?.toString() ?? '';
     final newPincode = result['pincode']?.toString() ?? '';
     if (newAddress.isEmpty) return;
     final newName = (result['name'] ?? '').toString().trim();
@@ -884,7 +1164,7 @@ class HomeTabState extends State<HomeTab> {
     // ---------- UPDATE the Default (Guest) home ----------
     if (existingDefaultId != null) {
       debugPrint('✏️ Updating Default home $existingDefaultId -> $newAddress');
-            final ok = await _submitAddressUpdate(
+      final ok = await _submitAddressUpdate(
         existingDefaultId,
         newAddress,
         newPincode,
@@ -919,6 +1199,7 @@ class HomeTabState extends State<HomeTab> {
         });
         await SessionManager.updateHomeId(existingDefaultId);
         _notifySelectedHome();
+        _fetchLatestTickets();
         _prefetchServiceCounts();
         _prefetchAllApplianceProviders();
       }
@@ -927,7 +1208,7 @@ class HomeTabState extends State<HomeTab> {
 
     // ---------- CREATE a brand-new home ----------
     debugPrint('🆕 Creating NEW home -> $newAddress');
-        final newHomeId = await _createNewHomeRecord(
+    final newHomeId = await _createNewHomeRecord(
       address: newAddress,
       pincode: newPincode,
       name: newName.isNotEmpty ? newName : _displayName,
@@ -956,9 +1237,10 @@ class HomeTabState extends State<HomeTab> {
     });
     await SessionManager.updateHomeId(newHomeId);
     _notifySelectedHome();
-    _prefetchServiceCounts();
-    _prefetchAllApplianceProviders();
-    _snack(AppStrings.homeAdded);
+_fetchLatestTickets(); // add
+_prefetchServiceCounts();
+_prefetchAllApplianceProviders();
+_snack(AppStrings.homeAdded);
   }
 
   // ── Edit the currently selected home (name / address / pincode) ──
@@ -1049,7 +1331,7 @@ class HomeTabState extends State<HomeTab> {
   }
 
   // Creates a brand-new home on the backend and returns its homeId.
-    Future<String?> _createNewHomeRecord({
+  Future<String?> _createNewHomeRecord({
     required String address,
     required String pincode,
     required String name,
@@ -1082,7 +1364,7 @@ class HomeTabState extends State<HomeTab> {
           'address': address,
           'pincode': pincode,
           'homeName': homeName,
-                    if (latitude != null && longitude != null) ...{
+          if (latitude != null && longitude != null) ...{
             'latitude': latitude,
             'longitude': longitude,
           },
@@ -1114,7 +1396,7 @@ class HomeTabState extends State<HomeTab> {
     return null;
   }
 
-      Future<bool> _submitAddressUpdate(
+  Future<bool> _submitAddressUpdate(
     String homeId,
     String address,
     String pincode, {
@@ -1350,6 +1632,11 @@ class HomeTabState extends State<HomeTab> {
                                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
                                 sliver: SliverList(
                                   delegate: SliverChildListDelegate([
+                                    // Latest 2 service tickets (under the banner)
+                                    if (_latestTickets.isNotEmpty) ...[
+                                      _buildLatestTickets(),
+                                      const SizedBox(height: 24),
+                                    ],
                                     if (_error != null)
                                       Padding(
                                         padding: const EdgeInsets.only(bottom: 16),
@@ -1386,208 +1673,209 @@ class HomeTabState extends State<HomeTab> {
     );
   }
 
-Widget _buildHeader() {
-  final hasName = _displayName.isNotEmpty && _displayName.toLowerCase() != 'guest';
-  final current = _currentHome;
-  final registeredCount = _homes.where((h) => !_isDefaultHome(h)).length;
-  final title = current == null ? AppStrings.select : _homeLabel(current, _selectedHomeIndex);
- final address = current?['address']?.toString().trim() ?? ''; 
-  final parts = address.split(',');                                                        // 👈 add
-  final shortAddress = parts.length > 1 ? parts.skip(1).join(',').trim() : address;   
-  final topPad = MediaQuery.of(context).padding.top;
+  Widget _buildHeader() {
+    final hasName = _displayName.isNotEmpty && _displayName.toLowerCase() != 'guest';
+    final current = _currentHome;
+    final registeredCount = _homes.where((h) => !_isDefaultHome(h)).length;
+    final title = current == null ? AppStrings.select : _homeLabel(current, _selectedHomeIndex);
+    final address = current?['address']?.toString().trim() ?? '';
+    final parts = address.split(',');
+    final shortAddress = parts.length > 1 ? parts.skip(1).join(',').trim() : address;
+    final topPad = MediaQuery.of(context).padding.top;
 
-  return Container(
-  width: double.infinity,
-  color: AppColors.lightBg, // page background maari plain
-  child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // ── Top bar: logo | home switcher | profile ──
-        Container(
-          width: double.infinity,
-          padding: EdgeInsets.fromLTRB(16, topPad + 8, 16, 8),
-          decoration: BoxDecoration(
-            color: AppColors.cardBg,
-            boxShadow: const [
-              BoxShadow(color: Color(0x0F000000), blurRadius: 10, offset: Offset(0, 3)),
-            ],
-          ),
-          child: Row(
-  crossAxisAlignment: CrossAxisAlignment.center,
-  children: [
-    _buildBrandLogo(),
-              const SizedBox(width: 8),
-              Expanded(
-                child: (_hasRegisteredHome && current != null)
-                    ? _buildHomeSwitcher(
-                        registeredCount,
-                        trigger: Row(
-                          children: [
-                            Container(
-  width: 32,
-  height: 32,
-  decoration: BoxDecoration(
-    color: AppColors.lightPrimary.withValues(alpha: 0.10),
-    borderRadius: BorderRadius.circular(10),
-  ),
-  child: Icon(Icons.home_outlined,
-      size: 16, color: AppColors.lightPrimary),
-),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text(title,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: AppType.headerTitle.copyWith(color: AppColors.lightTextDark)),
-                                      ),
-                                      Icon(Icons.keyboard_arrow_down_rounded,
-                                          size: 20, color: AppColors.lightTextMuted),
-                                    ],
-                                  ),
-                                  Text(shortAddress,                      // 👈 inga
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: AppText.lightCaption),
-    ],
+    return Container(
+      width: double.infinity,
+      color: AppColors.lightBg, // page background maari plain
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // ── Top bar: logo | home switcher | profile ──
+          Container(
+            width: double.infinity,
+            padding: EdgeInsets.fromLTRB(16, topPad + 8, 16, 8),
+            decoration: BoxDecoration(
+              color: AppColors.cardBg,
+              boxShadow: const [
+                BoxShadow(color: Color(0x0F000000), blurRadius: 10, offset: Offset(0, 3)),
+              ],
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                _buildBrandLogo(),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: (_hasRegisteredHome && current != null)
+                      ? _buildHomeSwitcher(
+                          registeredCount,
+                          trigger: Row(
+                            children: [
+                              Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  color: AppColors.lightPrimary.withValues(alpha: 0.10),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(Icons.home_outlined,
+                                    size: 16, color: AppColors.lightPrimary),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppType.headerTitle
+                                                  .copyWith(color: AppColors.lightTextDark)),
+                                        ),
+                                        Icon(Icons.keyboard_arrow_down_rounded,
+    size: 22, color: AppColors.lightPrimary),
+                                      ],
+                                    ),
+                                    Text(shortAddress,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppText.lightCaption),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                const SizedBox(width: 8),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onProfileTap,
+                  child: SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Positioned.fill(
+                          child: Container(
+                            margin: const EdgeInsets.only(top: 2, right: 2),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: AppColors.lightPrimary.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(13),
+                              border: Border.all(
+                                color: AppColors.lightPrimary.withValues(alpha: 0.25),
+                                width: 1.2,
                               ),
                             ),
-                          ],
+                            child: Text(
+                              hasName ? _displayName[0].toUpperCase() : 'P',
+                              style: TextStyle(
+                                color: AppColors.lightPrimary,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ),
                         ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-              const SizedBox(width: 8),
-             GestureDetector(
-  behavior: HitTestBehavior.opaque,
-  onTap: widget.onProfileTap,
-  child: SizedBox(
-    width: 40,
-    height: 40,
-    child: Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Positioned.fill(
-          child: Container(
-            margin: const EdgeInsets.only(top: 2, right: 2),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: AppColors.lightPrimary.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(
-                color: AppColors.lightPrimary.withValues(alpha: 0.25),
-                width: 1.2,
-              ),
-            ),
-            child: Text(
-              hasName ? _displayName[0].toUpperCase() : 'P',
-              style: TextStyle(
-                color: AppColors.lightPrimary,
-                fontWeight: FontWeight.w600,
-                fontSize: 16,
-              ),
-            ),
-          ),
-        ),
-        // green online dot (top-right)
-        Positioned(
-          right: 0,
-          top: 0,
-          child: Container(
-            width: 12,
-            height: 12,
-            decoration: BoxDecoration(
-              color: const Color(0xFF22C55E),
-              shape: BoxShape.circle,
-              border: Border.all(color: AppColors.cardBg, width: 2),
-            ),
-          ),
-        ),
-      ],
-    ),
-  ),
-),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        // ── Banner carousel (unchanged) ──
-        ValueListenableBuilder<List<String>>(
-          valueListenable: BannerLoader.banners,
-          builder: (context, images, _) {
-            if (_bannerIndex >= images.length) _bannerIndex = 0;
-            return Column(
-              children: [
-                AspectRatio(
-                  aspectRatio: 3 / 1.05,
-                  child: PageView.builder(
-                    controller: _bannerController,
-                    itemCount: images.length,
-                    onPageChanged: (i) {
-                      setState(() => _bannerIndex = i);
-                      _startBannerTimer();
-                    },
-                    itemBuilder: (context, i) {
-                      final src = images[i];
-                      final placeholder = Container(color: AppColors.lightSurface);
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(18),
-                          child: src.startsWith('http')
-                              ? Image.network(src,
-                                  fit: BoxFit.cover,
-                                  loadingBuilder: (_, child, p) => p == null ? child : placeholder,
-                                  errorBuilder: (_, __, ___) => placeholder)
-                              : Image.asset(src,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => placeholder),
+                        // green online dot (top-right)
+                        Positioned(
+                          right: 0,
+                          top: 0,
+                          child: Container(
+                            width: 12,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF22C55E),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: AppColors.cardBg, width: 2),
+                            ),
+                          ),
                         ),
-                      );
-                    },
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    for (int i = 0; i < images.length; i++)
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 250),
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        width: i == _bannerIndex ? 18 : 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: i == _bannerIndex
-                              ? AppColors.lightPrimary
-                              : AppColors.textPrimary.withValues(alpha: 0.7),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                  ],
-                ),
               ],
-            );
-          },
-        ),
-        const SizedBox(height: 16),
-      ],
-    ),
-  );
-}
+            ),
+          ),
+          const SizedBox(height: 16),
 
-// Theme-aware brand logo (replaces the "ZHINI" text)
-// Same logo as the login screen
-Widget _buildBrandLogo() {
-  return const ZhiniLogo(size: 40);
-}
+          // ── Banner carousel (unchanged) ──
+          ValueListenableBuilder<List<String>>(
+            valueListenable: BannerLoader.banners,
+            builder: (context, images, _) {
+              if (_bannerIndex >= images.length) _bannerIndex = 0;
+              return Column(
+                children: [
+                  AspectRatio(
+                    aspectRatio: 3 / 1.05,
+                    child: PageView.builder(
+                      controller: _bannerController,
+                      itemCount: images.length,
+                      onPageChanged: (i) {
+                        setState(() => _bannerIndex = i);
+                        _startBannerTimer();
+                      },
+                      itemBuilder: (context, i) {
+                        final src = images[i];
+                        final placeholder = Container(color: AppColors.lightSurface);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(18),
+                            child: src.startsWith('http')
+                                ? Image.network(src,
+                                    fit: BoxFit.cover,
+                                    loadingBuilder: (_, child, p) => p == null ? child : placeholder,
+                                    errorBuilder: (_, __, ___) => placeholder)
+                                : Image.asset(src,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => placeholder),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (int i = 0; i < images.length; i++)
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 250),
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          width: i == _bannerIndex ? 18 : 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: i == _bannerIndex
+                                ? AppColors.lightPrimary
+                                : AppColors.textPrimary.withValues(alpha: 0.7),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 16),
+        ],
+      ),
+    );
+  }
+
+  // Theme-aware brand logo (replaces the "ZHINI" text)
+  // Same logo as the login screen
+  Widget _buildBrandLogo() {
+    return const ZhiniLogo(size: 40);
+  }
 
   // ── ACTIVE HOME card: home name, members avatars, devices, Switch dropdown ──
   Widget _buildActiveHomeCard() {
@@ -1615,13 +1903,12 @@ Widget _buildBrandLogo() {
       return n.isEmpty ? 'M' : n[0].toUpperCase();
     }
 
-    // Max 4 avatars, anything more is shown as "+N".
-// Max 3 avatars, anything more is shown as "+N".
-Widget avatars() {
-  const maxShown = 2;
-  final extra = members.length - maxShown;
-  final shown = members.take(maxShown).toList();
-  final slots = shown.length + (extra > 0 ? 1 : 0);
+    // Max 2 avatars, anything more is shown as "+N".
+    Widget avatars() {
+      const maxShown = 2;
+      final extra = members.length - maxShown;
+      final shown = members.take(maxShown).toList();
+      final slots = shown.length + (extra > 0 ? 1 : 0);
 
       Widget bubble({required Color color, required Widget child, required int index}) {
         return Positioned(
@@ -1680,7 +1967,6 @@ Widget avatars() {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-
           // ── Members (avatars next to the count) ──
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -1690,23 +1976,23 @@ Widget avatars() {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-  children: [
-    Text('Members',
-        style: AppType.headerTitle.copyWith(color: AppColors.lightTextDark)),
-    if (members.isNotEmpty) ...[
-      const SizedBox(width: 8),
-      Flexible(
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: avatars(),
-          ),
-        ),
-      ),
-    ],
-  ],
-),
+                      children: [
+                        Text('Members',
+                            style: AppType.headerTitle.copyWith(color: AppColors.lightTextDark)),
+                        if (members.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: avatars(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -1769,11 +2055,13 @@ Widget avatars() {
         setState(() {
           _selectedHomeIndex = value;
           _selectedHomeId = _homes[value]['id']?.toString();
+          _latestTickets = [];
           _loadCachedCounts();
         });
         _notifySelectedHome();
         _prefetchServiceCounts();
         _prefetchAllApplianceProviders();
+        _fetchLatestTickets();
       },
       itemBuilder: (context) => [
         for (int i = 0; i < _homes.length; i++)
@@ -1831,7 +2119,7 @@ Widget avatars() {
           ),
         ),
       ],
-                   child: trigger ??
+      child: trigger ??
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1931,49 +2219,49 @@ Widget avatars() {
   }
 
   // ── Appliance & Gadget Services (first cards; See All -> Devices tab) ──
-Widget _buildAppliancesGadgets() {
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Appliance & Gadget Services', style: AppText.lightSectionTitle),
-                const SizedBox(height: 4),
-                Text('Doorstep diagnosis & expert repair', style: AppText.lightCaption),
-              ],
+  Widget _buildAppliancesGadgets() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Appliance & Gadget Services', style: AppText.lightSectionTitle),
+                  const SizedBox(height: 4),
+                  Text('Doorstep diagnosis & expert repair', style: AppText.lightCaption),
+                ],
+              ),
             ),
-          ),
-          TextButton(
-            onPressed: () => widget.onOpenServices?.call(),
-            child: Text('See All', style: AppText.lightLink),
-          ),
-        ],
-      ),
-      const SizedBox(height: 12),
-      ValueListenableBuilder<List<Map<String, dynamic>>>(
-        valueListenable: ApplianceServicesLoader.groups,
-        builder: (context, all, _) {
-          if (all.isEmpty) return const SizedBox.shrink();
-          final shown = all
-              .where((g) => g['show_on_home'] != false)
-              .take(ApplianceServicesLoader.homeGroupCount)
-              .toList();
-          return ServiceGroupGrid(
-            groups: shown,
-            light: !ThemeController.isDark,
-            compact: true,
-            onTap: _openServiceGroup,
-          );
-        },
-      ),
-    ],
-  );
-}
+            TextButton(
+              onPressed: () => widget.onOpenServices?.call(),
+              child: Text('See All', style: AppText.lightLink),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        ValueListenableBuilder<List<Map<String, dynamic>>>(
+          valueListenable: ApplianceServicesLoader.groups,
+          builder: (context, all, _) {
+            if (all.isEmpty) return const SizedBox.shrink();
+            final shown = all
+                .where((g) => g['show_on_home'] != false)
+                .take(ApplianceServicesLoader.homeGroupCount)
+                .toList();
+            return ServiceGroupGrid(
+              groups: shown,
+              light: !ThemeController.isDark,
+              compact: true,
+              onTap: _openServiceGroup,
+            );
+          },
+        ),
+      ],
+    );
+  }
 
   // Tap on a card -> list of ALL services in that group
   void _openServiceGroup(Map<String, dynamic> g) {
@@ -1986,7 +2274,7 @@ Widget _buildAppliancesGadgets() {
   }
 
   // Tap on an appliance -> directly show nearby service providers.
-   void _openApplianceService(String name) {
+  void _openApplianceService(String name) {
     final entry = DeviceEntry(
       homeId: _currentHomeId,
       homeAddress: _currentAddress,
@@ -1994,7 +2282,7 @@ Widget _buildAppliancesGadgets() {
       roomKey: _defaultRoomName.toLowerCase(),
       roomName: _defaultRoomName,
       raw: {'product': name, 'brand': ''},
-            latitude: _searchLat,
+      latitude: _searchLat,
       longitude: _searchLng,
     );
     showDeviceServiceSheet(
