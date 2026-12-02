@@ -3,8 +3,16 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 import '../constants/api_config.dart';
 import '../service_ticket_card.dart';
+import 'api_client.dart';
 
 class TicketService {
+  /// JSON + ngrok + x-auth-token / x-device-id (ApiClient la irundhu)
+  static Future<Map<String, String>> _headers() async => {
+        'Content-Type': 'application/json',
+        'ngrok-skip-browser-warning': 'true',
+        ...await ApiClient.authHeaders(),
+      };
+
 static Future<List<ServiceTicket>> fetchProviderTickets(
     String providerMobile) async {
   final uri = Uri.parse(ApiConfig.providerTicketsUrl);
@@ -12,10 +20,7 @@ static Future<List<ServiceTicket>> fetchProviderTickets(
 
   final response = await http.post(          // 🔄 GET -> POST
     uri,
-    headers: {
-      'Content-Type': 'application/json',
-      'ngrok-skip-browser-warning': 'true',
-    },
+    headers: await _headers(),
     body: jsonEncode({'providerMobile': providerMobile}),   // 🔄 body-la anupurom
   );
   debugPrint('🎫 Ticket response: ${response.statusCode} ${response.body}');
@@ -45,22 +50,17 @@ static Future<String> createManualTicket({
   required String customerPhone,
   required String address,
   required String description,
-  required String availableTime,
   required String providerMobile,
 }) async {
   final uri = Uri.parse(ApiConfig.createServiceTicketUrl);
   final response = await http.post(
     uri,
-    headers: {
-      'Content-Type': 'application/json',
-      'ngrok-skip-browser-warning': 'true',
-    },
+    headers: await _headers(),
     body: jsonEncode({
       'customerName': customerName,
       'cust_number': customerPhone,
       'address': address,
       'description': description,
-      'availableTime': availableTime,
       'providerMobile': providerMobile,
       'source': 'MANUAL',
     }),
@@ -76,27 +76,13 @@ static Future<String> createManualTicket({
 }
 
  static Future<void> respondToTicket({
-    required String ticketId,
-    required bool accepted,
-  }) async {
-    final uri = Uri.parse(ApiConfig.ticketRespondUrl);
-    final response = await http.put(
-      uri,
-      headers: {
-        'Content-Type': 'application/json',
-        'ngrok-skip-browser-warning': 'true',
-      },
-      body: jsonEncode({
-        'ticketId': ticketId,
-        'newStatus': accepted ? 'ACCEPTED' : 'REJECTED',   // 🔄 key + value maathirukkom
-      }),
+  required String ticketId,
+  required bool accepted,
+}) =>
+    updateTicketStatus(
+      ticketId: ticketId,
+      newStatus: accepted ? 'ACCEPTED' : 'CANCELLED',
     );
-
-    if (response.statusCode != 200) {
-      final decoded = jsonDecode(response.body);
-      throw Exception(decoded['message']?.toString() ?? 'Failed to update ticket');
-    }
-  }
 
   /// Attaches billing (product, parts, labour, GST, payment) to a ticket
   /// and marks it completed on the backend.
@@ -117,10 +103,7 @@ static Future<String> createManualTicket({
 
     final response = await http.post(
       uri,
-      headers: {
-        'Content-Type': 'application/json',
-        'ngrok-skip-browser-warning': 'true',
-      },
+      headers: await _headers(),
       body: jsonEncode(billing), // flat body — no "billing" wrapper key
     );
     debugPrint('🧾 Billing response: ${response.statusCode} ${response.body}');
@@ -163,23 +146,22 @@ static ServiceTicket _mapToTicket(Map<String, dynamic> json) {
   }
 
 static Future<void> updateTicketStatus({
-    required String ticketId,
-    required String newStatus,
-  }) async {
-    final uri = Uri.parse(ApiConfig.ticketRespondUrl);
-    final response = await http.put(
-      uri,
-      headers: {
-        'Content-Type': 'application/json',
-        'ngrok-skip-browser-warning': 'true',
-      },
-      body: jsonEncode({'ticketId': ticketId, 'newStatus': newStatus}),
-    );
-    if (response.statusCode != 200) {
-      final decoded = jsonDecode(response.body);
-      throw Exception(decoded['message']?.toString() ?? 'Failed to update status');
-    }
+  required String ticketId,
+  required String newStatus,
+}) async {
+  final response = await http.put(
+    Uri.parse(ApiConfig.ticketRespondUrl),
+    headers: await _headers(),
+    body: jsonEncode({'ticketId': ticketId, 'newStatus': newStatus}),
+  );
+  if (response.statusCode != 200) {
+    String msg = 'Failed to update status (${response.statusCode})';
+    try {
+      msg = jsonDecode(response.body)['message']?.toString() ?? msg;
+    } catch (_) {}
+    throw Exception(msg);
   }
+}
   static double _asDouble(dynamic v) {
     if (v is num) return v.toDouble();
     if (v is String) return double.tryParse(v) ?? 0.0;

@@ -1,35 +1,46 @@
 // lib/home_tab.dart
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
-import 'constants/api_config.dart';
-import 'services/session_manager.dart';
-import 'login_screen.dart';
-import 'scan_tab.dart';
+import 'constants/app_strings.dart';
 import 'package:hive_ce/hive_ce.dart';
+import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
+import 'address_screen.dart';
+import 'constants/api_config.dart';
 import 'models/home_model.dart';
-import 'package:flutter_contacts/flutter_contacts.dart';
+import 'room_detail_screen.dart';
+import 'services/api_client.dart';
+import 'services/device_id_service.dart';
 import 'services/entity_update_service.dart';
+import 'services/home_services.dart';
+import 'services/session_manager.dart';
 import 'theme/app_theme.dart';
+import 'theme/app_type.dart';
+import 'utils/devices_filter_bus.dart';
 import 'utils/warranty_utils.dart';
 import 'widgets/app_dialog_field.dart';
-import 'widgets/confirm_action_dialog.dart';
-import 'widgets/room_selector_chips.dart';
-import 'widgets/service_provider_card.dart';
+import 'widgets/device_details_sheet.dart';
+import 'widgets/light_card.dart';
+import 'widgets/section_header.dart';
 import 'package:geolocator/geolocator.dart';
-import 'address_screen.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'services/device_id_service.dart';
-import 'dart:io';
-import 'services/api_client.dart';
+import 'theme/theme_controller.dart';
+import 'dart:math' as math;
+import 'device_details_screen.dart';
+import 'utils/appliance_bus.dart';
+import 'widgets/service_group_card.dart';
+import 'widgets/service_group_sheet.dart';
+import 'services/appliance_services_loader.dart';
+import 'services/banner_loader.dart';
+import 'widgets/zhini_logo.dart';
 
 // Called whenever HomeTab wants the Scan tab to open. `homeId` is the home
 // appliances should be attached to — pass null to make the backend create a
 // BRAND NEW home from `address` (used by "Add Home"). Pass an existing
-// home's id to add to that home (used by the normal scan bar and the
-// per-room scan button, and by the home switcher).
+// home's id to add to that home.
+// (knownRooms is kept only so other files that use this typedef still compile.)
 typedef ScanRequest = void Function({
   String? homeId,
   required String address,
@@ -42,10 +53,13 @@ class HomeTab extends StatefulWidget {
   final String address;
   final String pincode;
   final String name;
+  final ValueChanged<String>? onNameChanged;
   final ScanRequest? onScanTap;
   final VoidCallback? onProfileTap;
   final ValueChanged<bool>? onHomeStatusChanged;
-    final void Function(String? homeId, String address, String pincode)? onSelectedHomeChanged;
+  final void Function(String? homeId, String address, String pincode)? onSelectedHomeChanged;
+  final ValueChanged<String>? onOpenDevices; // 'All' | 'Warranty' | 'Attention'
+  final VoidCallback? onOpenServices; // "See All" -> Service tab
 
   const HomeTab({
     super.key,
@@ -53,15 +67,18 @@ class HomeTab extends StatefulWidget {
     required this.address,
     required this.pincode,
     this.name = '',
+    this.onNameChanged,
     this.onScanTap,
     this.onProfileTap,
     this.onHomeStatusChanged,
     this.onSelectedHomeChanged,
+    this.onOpenDevices,
+    this.onOpenServices,
   });
 
   @override
   State<HomeTab> createState() => HomeTabState();
-}   // ✅ add this closing brace
+}
 
 class HomeTabState extends State<HomeTab> {
   bool _loading = true;
@@ -70,87 +87,37 @@ class HomeTabState extends State<HomeTab> {
 
   bool _fetchInFlight = false;
 
-  // Each entry: { id, address, pincode, members: [{name, mobile}], rooms: {roomKey: [items]} }
+  // True while a pull-to-refresh is running in the background.
+  bool _refreshing = false;
+
+  // Each entry: { id, address, pincode, members, rooms: {roomKey: [items]}, roomIds }
   List<Map<String, dynamic>> _homes = [];
   int _selectedHomeIndex = 0;
+
+  // Source of truth for the selected home. Index can shift when the list is
+  // re-ordered, so after every refresh we re-find the home by this id.
+  String? _selectedHomeId;
+
+  // MainShell sollura "intha home ah select pannu" request (new home create aana apram).
+  String? _pendingSelectHomeId;
+
+  // Last values sent to MainShell (avoid redundant notifications).
+  String? _lastNotifiedId;
+  String? _lastNotifiedAddress;
+  String? _lastNotifiedPincode;
+
   // Name entered while registering (replaces "Guest" until app restarts).
-String? _nameOverride;
-String get _displayName => _nameOverride ?? widget.name;
-
-  // Rooms created locally via "Add Room" that don't have any appliances in
-  // the backend yet, scoped to the currently selected home.
-    // Locally-created empty rooms, stored PER HOME (key = homeId).
-  final Map<String, Map<String, String>> _localExtraRoomsByHome = {};
-
-  String get _homeScopeKey => _currentHomeId ?? 'idx_$_selectedHomeIndex';
-
-  // Always points to the extra rooms of the CURRENTLY selected home only.
-  Map<String, String> get _localExtraRooms =>
-      _localExtraRoomsByHome.putIfAbsent(_homeScopeKey, () => {});
+  String? _nameOverride;
+  String get _displayName => _nameOverride ?? widget.name;
 
   // Hidden placeholder room used by AddressScreen to force home creation at
-  // signup time (before the user has scanned any real appliance). This
-  // should never be shown in the rooms grid, room switcher, stats, or
-  // alerts — it's purely a backend bookkeeping artifact.
+  // signup time. Never shown anywhere in the UI.
   static const String _hiddenSetupRoomKey = '__setup__';
 
-  static const List<String> _suggestedRooms = ['Hall', 'Kitchen', 'Bedroom', 'Bathroom'];
+  // Every new appliance is saved under this room name.
+  static const String _defaultRoomName = 'Default';
 
-  // ---------------------------------------------------------------------
-  // ADD-A-ROOM 3-STEP FLOW — catalog data
-  // ---------------------------------------------------------------------
-  static const List<Map<String, dynamic>> _roomTypes = [
-    {'key': 'living room', 'label': 'Living room', 'icon': Icons.weekend_rounded, 'color': Color(0xFF4A90E2)},
-    {'key': 'kitchen', 'label': 'Kitchen', 'icon': Icons.kitchen_rounded, 'color': Color(0xFFE2B93B)},
-    {'key': 'bedroom', 'label': 'Bedroom', 'icon': Icons.bed_rounded, 'color': Color(0xFF9B6BD6)},
-    {'key': 'bathroom', 'label': 'Bathroom', 'icon': Icons.bathtub_rounded, 'color': Color(0xFF3BC9DB)},
-    {'key': 'utility', 'label': 'Utility', 'icon': Icons.local_laundry_service_rounded, 'color': Color(0xFF4CAF50)},
-    {'key': 'study', 'label': 'Study / Office', 'icon': Icons.laptop_mac_rounded, 'color': Color(0xFFB666D2)},
-    {'key': 'dining room', 'label': 'Dining room', 'icon': Icons.table_restaurant_rounded, 'color': Color(0xFFE28A3B)},
-    {'key': 'custom', 'label': 'Custom', 'icon': Icons.add_rounded, 'color': AppColors.textMuted},
-  ];
-
-  static const Map<String, List<String>> _roomNameSuggestions = {
-    'living room': ['Living Hall', 'Drawing Room', 'Hall', 'TV Room', 'Front Room'],
-    'kitchen': ['Kitchen', 'Modular Kitchen', 'Cook Room'],
-    'bedroom': ['Master Bedroom', 'Bedroom 1', 'Bedroom 2', 'Guest Room'],
-    'bathroom': ['Bathroom', 'Attached Bath', 'Common Bath'],
-    'utility': ['Utility Room', 'Wash Area', 'Store Room'],
-    'study': ['Study Room', 'Home Office', 'Work Room'],
-    'dining room': ['Dining Room', 'Dining Hall'],
-  };
-
-  static const Map<String, List<Map<String, dynamic>>> _quickDeviceSuggestions = {
-    'living room': [
-      {'label': 'TV', 'icon': Icons.tv_rounded},
-      {'label': 'AC', 'icon': Icons.ac_unit_rounded},
-      {'label': 'Speaker', 'icon': Icons.speaker_rounded},
-      {'label': 'Fan', 'icon': Icons.mode_fan_off_rounded},
-      {'label': 'Set top box', 'icon': Icons.settings_input_antenna_rounded},
-    ],
-    'kitchen': [
-      {'label': 'Fridge', 'icon': Icons.kitchen_rounded},
-      {'label': 'Mixer', 'icon': Icons.blender_rounded},
-      {'label': 'Microwave', 'icon': Icons.microwave_rounded},
-      {'label': 'Water Purifier', 'icon': Icons.water_drop_rounded},
-    ],
-    'bedroom': [
-      {'label': 'AC', 'icon': Icons.ac_unit_rounded},
-      {'label': 'TV', 'icon': Icons.tv_rounded},
-      {'label': 'Fan', 'icon': Icons.mode_fan_off_rounded},
-    ],
-    'bathroom': [
-      {'label': 'Geyser', 'icon': Icons.hot_tub_rounded},
-      {'label': 'Exhaust Fan', 'icon': Icons.mode_fan_off_rounded},
-    ],
-  };
-
-  static const Map<String, IconData> _roomIcons = {
-    'hall': Icons.weekend_rounded,
-    'kitchen': Icons.kitchen_rounded,
-    'bedroom': Icons.bed_rounded,
-    'bathroom': Icons.bathtub_rounded,
-  };
+  static const int _maxDevicesOnHome = 3;
 
   static const Map<String, IconData> _applianceIcons = {
     'fridge': Icons.kitchen_rounded,
@@ -170,247 +137,510 @@ String get _displayName => _nameOverride ?? widget.name;
     'water purifier': Icons.water_drop_rounded,
   };
 
-  // ---------------------------------------------------------------------
-  // SERVICES NEAR YOU — categories shown as cards, backed by
-  // scrapeHomeServices(serviceType, pincode) on the backend.
-  // ---------------------------------------------------------------------
-  static const List<Map<String, dynamic>> _serviceCategories = [
-    {'label': 'Electrician', 'type': 'electrician', 'icon': Icons.electrical_services_rounded},
-    {'label': 'Plumber', 'type': 'plumber', 'icon': Icons.plumbing_rounded},
-    {'label': 'AC Service', 'type': 'AC service', 'icon': Icons.ac_unit_rounded},
-    {'label': 'Carpenter', 'type': 'carpenter', 'icon': Icons.carpenter_rounded},
-    {'label': 'Painter', 'type': 'painter', 'icon': Icons.format_paint_rounded},
-    {'label': 'Pest Control', 'type': 'pest control', 'icon': Icons.pest_control_rounded},
-  ];
-
-  // serviceType -> provider count, shown as "X nearby" on each category card.
+  // serviceType -> provider count, shown as "X nearby".
   final Map<String, int> _serviceCounts = {};
-  Future<String?>? _gpsQueryCache;
+
+  // Counts are cached per pincode so they still show when the network is off.
+  final _sessionBox = Hive.box('session');
+
+  // True while the background "cache every appliance's providers" job runs.
+  bool _prefetching = false;
+
+  String get _countsKey =>
+      'serviceCounts:${_hasRegisteredHome ? (_currentHomeId ?? _currentPincode) : 'gps'}';
+
+  // Last known counts (offline-ku).
+  void _loadCachedCounts() {
+    try {
+      final raw = _sessionBox.get(_countsKey);
+      _serviceCounts.clear();
+      if (raw is Map) {
+        raw.forEach((k, v) {
+          if (v is num) _serviceCounts[k.toString()] = v.toInt();
+        });
+      }
+    } catch (e) {
+      debugPrint('❌ Load cached counts error: $e');
+    }
+  }
+
+  // Register aagaadha user-ku current location use pannum
+  double? _lat;
+  double? _lng;
+
+  bool get _useGps => !_hasRegisteredHome && _lat != null && _lng != null;
+
+  Future<void> _loadGps() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.medium,
+      );
+      if (!mounted) return;
+      setState(() {
+        _lat = pos.latitude;
+        _lng = pos.longitude;
+      });
+      _prefetchServiceCounts();
+      _prefetchAllApplianceProviders();
+    } catch (e) {
+      debugPrint('❌ Home GPS error: $e');
+    }
+  }
+
+  // ── Banner carousel ──
+  final PageController _bannerController = PageController(viewportFraction: 0.92);
+  int _bannerIndex = 0;
+  Timer? _bannerTimer;
+
+  void _startBannerTimer() {
+    _bannerTimer?.cancel();
+    _bannerTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted || !_bannerController.hasClients) return;
+      final count = BannerLoader.banners.value.length;
+      if (count == 0) return;
+      final next = (_bannerIndex + 1) % count;
+      _bannerController.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 400),
+        curve: Curves.easeInOut,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _bannerTimer?.cancel();
+    _bannerController.dispose();
+    applianceAddRequest.removeListener(_onApplianceAddRequest);
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    ApplianceServicesLoader.load().then((_) {
+      if (mounted) _prefetchAllApplianceProviders();
+    });
+    applianceAddRequest.addListener(_onApplianceAddRequest);
+    _loadCachedCounts();
     _fetchAppliances();
+    _fetchLatestTickets();
     _prefetchServiceCounts();
+    _loadGps();
+    _startBannerTimer();
+    BannerLoader.load();
   }
-  Future<void> refresh() async {
+
+  void _onApplianceAddRequest() {
+    final name = applianceAddRequest.value;
+    if (name == null) return;
+    applianceAddRequest.value = null; // consume
+    if (mounted) _openManualAddDialog(prefillProduct: name);
+  }
+
+  // Called by MainShell when the Home tab is tapped.
+  // Service counts are NOT cleared here (avoids "..." flicker) — the old
+  // numbers stay visible and get replaced when the new ones arrive.
+  Future<void> refresh({String? selectHomeId}) async {
+    if (selectHomeId != null) _pendingSelectHomeId = selectHomeId;
     while (_fetchInFlight) {
-  await Future.delayed(const Duration(milliseconds: 100));
-}
-await _fetchAppliances();
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    await _fetchAppliances();
     if (!mounted) return;
-    _gpsQueryCache = null;
-    setState(() => _serviceCounts.clear());
+    _notifySelectedHome();
     _prefetchServiceCounts();
+    _fetchLatestTickets();
   }
 
-  // Kicks off a fetch for every category IN PARALLEL so the "X nearby"
-  // counts are ready fast, instead of waiting for each category one by one.
-  void _prefetchServiceCounts() async {
-    final futures = _serviceCategories.map((cat) async {
-      final type = cat['type'] as String;
-      final list = await _fetchHomeServicesFor(type);
-      if (mounted) setState(() => _serviceCounts[type] = list.length);
-    });
-    await Future.wait(futures);
-  }
-
-  // Single source of truth for the nearby-services fetch. Defaults to the
-  // home's saved pincode; falls back to live GPS lat/long when there's no
-  // pincode (e.g. a home created via AddressScreen's "Skip" flow) or when
-  // the sheet explicitly asks for GPS / a manually-entered pincode.
-  Future<List<Map<String, dynamic>>> _fetchHomeServicesFor(
-    String serviceType, {
-    String? pincodeOverride,
-    bool forceGps = false,
-  }) async {
-    try {
-      String? locationQuery;
-      if (!forceGps) {
-        final pincode = pincodeOverride ?? _currentPincode;
-        if (pincode.isNotEmpty) {
-          locationQuery = '&pincode=${Uri.encodeQueryComponent(pincode)}';
-        }
-      }
-      locationQuery ??= await _buildGpsLocationQuery();
-      if (locationQuery == null) return [];
-
-      final response = await ApiClient.post(
-        '${ApiConfig.homeServicesUrl}'
-        '?serviceType=${Uri.encodeQueryComponent(serviceType)}'
-        '$locationQuery',
-      );
-
-      debugPrint('🔧 Home services ($serviceType) status: ${response.statusCode}');
-      debugPrint('🔧 Home services ($serviceType) body: ${response.body}');
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true && data['data'] != null) {
-          final rawData = data['data'];
-          final List<dynamic> rawList = rawData is List ? rawData : [rawData];
-          // Backend already caps this at top 20 rated providers.
-          return rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-        }
-      }
-    } catch (e) {
-      debugPrint('❌ Home services fetch error ($serviceType): $e');
+  // Pull-to-refresh handler.
+Future<void> _silentRefresh() async {
+  if (_refreshing) return;
+  if (mounted) setState(() => _refreshing = true);
+  try {
+    if (_currentHomeId != null) {
+      await _fetchAppliances(homeId: _currentHomeId);
+    } else {
+      await _fetchAppliances();
     }
-    return [];
+    await _fetchLatestTickets();
+  } finally {
+    if (mounted) setState(() => _refreshing = false);
   }
-
-  // Silent GPS fetch — returns null (caller shows "no results") if location
-  // can't be resolved at all.
-    Future<String?> _buildGpsLocationQuery() {
-    final future = _gpsQueryCache ??= _resolveGpsLocationQuery();
-    // Don't cache a failure, so the next call can retry.
-    future.then((v) {
-      if (v == null) _gpsQueryCache = null;
-    });
-    return future;
-  }
-
-  Future<String?> _resolveGpsLocationQuery() async {
-    try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return null;
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return null;
-      }
-
-      Position? position;
-      try {
-        position = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.medium,
-            timeLimit: Duration(seconds: 10),
-          ),
-        );
-      } catch (_) {
-        position = await Geolocator.getLastKnownPosition();
-      }
-      if (position == null) return null;
-      return '&latitude=${position.latitude}&longitude=${position.longitude}';
-    } catch (e) {
-      debugPrint('❌ Location fetch error (home services): $e');
-      return null;
-    }
-  }
-
-  void _openServiceCategorySheet(Map<String, dynamic> category) {
-    final type = category['type'] as String;
-    final label = category['label'] as String;
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.cardBg,
-      isScrollControlled: true,
-      shape: AppDecor.sheetShape,
-      builder: (sheetContext) {
-        return _ServiceCategorySheet(
-          label: label,
-          fetchServices: () => _fetchHomeServicesFor(type),
-        );
-      },
-    );
-  }
-
-  // "Services near you        View all >"
-  Widget _servicesHeader() {
-  return const Text(
-    'Services near you',
-    style: TextStyle(color: AppColors.textPrimary, fontSize: 17, fontWeight: FontWeight.w600),
-  );
 }
 
-  Widget _buildServicesNearYou() {
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // ---------------------------------------------------------------------
+  // LATEST SERVICE TICKETS (shown under the banner, newest 2)
+  // ---------------------------------------------------------------------
+  List<Map<String, dynamic>> _latestTickets = [];
+
+Future<void> _fetchLatestTickets() async {
+  final homeId = _currentHomeId;
+  if (homeId == null || homeId.isEmpty) {
+    if (mounted && _latestTickets.isNotEmpty) {
+      setState(() => _latestTickets = []);
+    }
+    return;
+  }
+  try {
+    final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final response = await ApiClient.get(
+        ApiConfig.customerBillingUrl(plainMobile, homeId: homeId));
+    if (response.statusCode != 200) return;
+    final data = jsonDecode(response.body);
+    if (data['success'] != true) return;
+
+    final raw = data['data'];
+    final List rawList = raw is List ? raw : (raw == null ? [] : [raw]);
+    final tickets =
+        rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+    DateTime when(Map<String, dynamic> t) =>
+        DateTime.tryParse((t['createdAt'] ?? t['updatedAt'])?.toString() ?? '') ??
+        DateTime.fromMillisecondsSinceEpoch(0);
+    tickets.sort((a, b) => when(b).compareTo(when(a))); // newest first
+
+    if (!mounted || homeId != _currentHomeId) return; // stale response ignore
+    setState(() => _latestTickets = tickets.take(2).toList());
+  } catch (e) {
+    debugPrint('❌ Latest tickets error: $e');
+  }
+}
+
+  String _tStatus(Map<String, dynamic> t) =>
+      (t['status'] ?? t['billing']?['status'])?.toString().trim().toLowerCase() ?? 'unknown';
+
+  Color _tColor(String s) {
+    switch (s) {
+      case 'completed':
+      case 'closed':
+      case 'resolved':
+      case 'paid':
+        return AppColors.success;
+      case 'in_progress':
+      case 'in progress':
+      case 'assigned':
+      case 'accepted':
+        return AppColors.primary;
+      case 'cancelled':
+      case 'canceled':
+      case 'rejected':
+        return AppColors.danger;
+      case 'new':
+      case 'open':
+      case 'pending':
+        return AppColors.warning;
+      default:
+        return AppColors.textMuted;
+    }
+  }
+
+  bool _tActive(String s) => const {
+        'new',
+        'open',
+        'pending',
+        'in_progress',
+        'in progress',
+        'assigned',
+        'accepted',
+      }.contains(s);
+
+  String _tStatusLabel(String s) {
+    if (s.isEmpty || s == 'unknown') return AppStrings.statusUnknown;
+    return s
+        .replaceAll('_', ' ')
+        .split(' ')
+        .map((w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
+        .join(' ')
+        .toUpperCase();
+  }
+
+  bool _tJunk(String? s) {
+    if (s == null) return true;
+    const junk = {'', 'n/a', 'na', 'null', 'none', '-', 'default', 'room', 'room default'};
+    return junk.contains(s.trim().toLowerCase());
+  }
+
+  String _tLabel(Map<String, dynamic> t) {
+    final sd = t['serviceDetails'];
+    if (sd is Map) {
+      final product = sd['product']?.toString();
+      final brand = sd['brand']?.toString();
+      if (!_tJunk(product)) return !_tJunk(brand) ? '$brand $product' : product!;
+      final desc = sd['description']?.toString();
+      if (!_tJunk(desc)) {
+        final n = desc!.split('—').first.split(' - ').first.trim();
+        if (!_tJunk(n)) return n;
+      }
+    }
+    final bp = t['billing'] is Map ? t['billing']['productName']?.toString() : null;
+    if (!_tJunk(bp)) return bp!;
+    return AppStrings.serviceRequest;
+  }
+
+  String? _tPhone(Map<String, dynamic> t) {
+    final own = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final v = t['assignedTo'];
+    final raw = v is Map
+        ? (v['phone'] ?? v['mobile'] ?? v['contactNumber'])?.toString()
+        : v?.toString();
+    final s = raw?.trim();
+    if (s == null || s.isEmpty || s == 'null') return null;
+    if (ApiConfig.stripCountryCode(s) == own) return null;
+    return s;
+  }
+
+  String? _tDate(Map<String, dynamic> t) {
+    final d = DateTime.tryParse((t['updatedAt'] ?? t['createdAt'])?.toString() ?? '');
+    if (d == null) return null;
+    const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${d.day} ${m[d.month - 1]} ${d.year}';
+  }
+
+  Future<void> _callTech(String number) async {
+    try {
+      await launchUrl(
+          Uri(scheme: 'tel', path: number.replaceAll(RegExp(r'[^0-9+]'), '')));
+    } catch (e) {
+      _snack('Could not open dialer');
+    }
+  }
+
+  // ── Latest tickets section ──
+  Widget _buildLatestTickets() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _servicesHeader(),
-        const SizedBox(height: 12),
-        SizedBox(
-          height: 104,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: _serviceCategories.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 10),
-            itemBuilder: (context, index) {
-              final cat = _serviceCategories[index];
-              final type = cat['type'] as String;
-              return _serviceCategoryCard(
-                icon: cat['icon'] as IconData,
-                label: cat['label'] as String,
-                count: _serviceCounts[type],
-                onTap: () => _openServiceCategorySheet(cat),
-              );
-            },
-          ),
+        Row(
+          children: [
+            const Expanded(
+              child: Text('My Service Requests', style: AppText.lightSectionTitle),
+            ),
+            TextButton(
+              onPressed: () => widget.onOpenServices?.call(), // -> Service tab
+              child: Text('See All', style: AppText.lightLink),
+            ),
+          ],
         ),
+        const SizedBox(height: 8),
+        for (int i = 0; i < _latestTickets.length; i++)
+          Padding(
+            padding: EdgeInsets.only(bottom: i == _latestTickets.length - 1 ? 0 : 12),
+            child: _homeTicketCard(_latestTickets[i]),
+          ),
       ],
     );
   }
 
-  // Icon top-left, chevron top-right, bold label, green "N nearby".
-  Widget _serviceCategoryCard({
-    required IconData icon,
-    required String label,
-    required int? count,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
+  Widget _homeTicketCard(Map<String, dynamic> t) {
+    final status = _tStatus(t);
+    final color = _tColor(status);
+    final ticketId = t['ticketId']?.toString();
+    final phone = _tPhone(t);
+    final date = _tDate(t);
+    final hasBill = t['billing'] is Map;
+    final canCall = phone != null && _tActive(status);
+
+    return GestureDetector(
+      onTap: () => widget.onOpenServices?.call(), // card tap -> Service tab
       child: Container(
-        width: 100,
-        padding: const EdgeInsets.fromLTRB(10, 10, 6, 10),
-        decoration: AppDecor.flatCard(radius: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: AppColors.primarySoft,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(icon, color: AppColors.primary, size: 18),
+        decoration: AppDecor.lightCard(),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(height: 3, color: color), // status accent bar
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: color.withValues(alpha: 0.35)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(_tStatusLabel(status),
+                                  style: TextStyle(
+                                      color: color,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.3)),
+                            ],
+                          ),
+                        ),
+                        const Spacer(),
+                        if (date != null) Text(date, style: AppText.lightCaption),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(_tLabel(t),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.lightCardTitle),
+                    if (ticketId != null && ticketId.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(AppStrings.ticketNumber(ticketId), style: AppText.lightCaption),
+                    ],
+                    if (canCall || hasBill) ...[
+                      const SizedBox(height: 12),
+                      Divider(height: 1, color: AppColors.lightBorder),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (hasBill)
+                            Row(
+                              children: [
+                                Icon(Icons.receipt_long_rounded,
+                                    size: 15, color: AppColors.lightTextMuted),
+                                const SizedBox(width: 5),
+                                Text('Invoice', style: AppText.lightCaption),
+                              ],
+                            ),
+                          if (hasBill && canCall) const SizedBox(width: 18),
+                          if (canCall)
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _callTech(phone),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.call_rounded, size: 15, color: AppColors.success),
+                                  const SizedBox(width: 5),
+                                  Text('Call Tech',
+                                      style: TextStyle(
+                                          color: AppColors.success,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700)),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
-                const Icon(Icons.chevron_right_rounded, color: AppColors.textMuted, size: 16),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: AppColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              count == null ? '...' : '$count nearby',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: AppColors.success, fontSize: 11, fontWeight: FontWeight.w600),
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  IconData _iconForRoom(String room) => _roomIcons[room.toLowerCase()] ?? Icons.door_front_door_rounded;
+  // ---------------------------------------------------------------------
+  // SERVICES NEAR YOU — data (shared HomeServices, pincode only)
+  // ---------------------------------------------------------------------
+  void _prefetchServiceCounts() {
+    final key = _countsKey;
+    HomeServices.prefetchCounts(
+      _currentPincode,
+      (type, count) {
+        if (!mounted) return;
+        setState(() => _serviceCounts[type] = count);
+        _sessionBox.put(key, Map<String, int>.from(_serviceCounts));
+      },
+      latitude: _searchLat,
+      longitude: _searchLng,
+    );
+  }
 
+  // ---------------------------------------------------------------------
+  // OFFLINE PREFETCH — every appliance's nearby providers, cached in Hive
+  // so the provider sheet works offline for ANY appliance.
+  // ---------------------------------------------------------------------
+  Future<void> _prefetchAllApplianceProviders() async {
+    if (_prefetching) return;
+    if (_homes.isEmpty) return; // wait until homes are loaded
+
+    // Location: pincode irundha pincode, illa na GPS.
+    final pin = _currentPincode;
+    final usePin = pin.isNotEmpty;
+    final lat = _searchLat;
+    final lng = _searchLng;
+    if (lat == null || lng == null) return; // backend needs coordinates
+    final loc =
+        'h:${_currentHomeId ?? 'gps'}:${lat.toStringAsFixed(2)},${lng.toStringAsFixed(2)}';
+
+    // V3 key: old stamps ignored.
+    final stampKey = 'nearbyPrefetchV3:$loc';
+    final last = _sessionBox.get(stampKey);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (last is int && nowMs - last < 12 * 3600 * 1000) return;
+
+    final names = <String>{};
+    for (final g in ApplianceServicesLoader.groups.value) {
+      for (final it in (g['items'] as List)) {
+        final n = it?.toString().trim();
+        if (n != null && n.isNotEmpty) names.add(n);
+      }
+    }
+
+    final list = names.toList();
+    debugPrint('🔧 Prefetch start: ${list.length} appliances, loc $loc');
+    if (list.isEmpty) return;
+
+    _prefetching = true;
+    try {
+      var okCount = 0;
+      for (int i = 0; i < list.length; i += 4) {
+        if (!mounted) return;
+        final results = await Future.wait(list.skip(i).take(4).map((n) {
+          return prefetchNearbyProviders(DeviceEntry(
+            homeId: _currentHomeId,
+            homeAddress: _currentAddress,
+            pincode: usePin ? pin : '',
+            roomKey: _defaultRoomName.toLowerCase(),
+            roomName: _defaultRoomName,
+            raw: {'product': n, 'brand': ''},
+            latitude: lat,
+            longitude: lng,
+          ));
+        }));
+        okCount += results.where((r) => r).length;
+        if (i == 0 && okCount == 0) {
+          debugPrint('🔧 Prefetch stopped: offline');
+          return;
+        }
+      }
+      debugPrint('🔧 Prefetch done: $okCount/${list.length} cached');
+      if (okCount == list.length) _sessionBox.put(stampKey, nowMs);
+    } finally {
+      _prefetching = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // ICON HELPERS
+  // ---------------------------------------------------------------------
   IconData _iconForAppliance(String product) {
     final key = product.toLowerCase();
     for (final entry in _applianceIcons.entries) {
@@ -425,11 +655,6 @@ await _fetchAppliances();
   Future<void> _fetchAppliances({String? homeId}) async {
     final isSingleHomeRefresh = homeId != null;
 
-        // Remember the selected home BEFORE the cache replaces _homes.
-    final selectedIdBefore = _currentHomeId;
-    final selectedAddressBefore = _currentHome?['address']?.toString().trim().toLowerCase();
-    final selectedPincodeBefore = _currentHome?['pincode']?.toString().trim();
-
     // Skip if a full refresh is already running.
     if (!isSingleHomeRefresh) {
       if (_fetchInFlight) return;
@@ -439,16 +664,13 @@ await _fetchAppliances();
     // Show cache instantly — full refresh only.
     if (!isSingleHomeRefresh) {
       if (_homeBox.isNotEmpty && mounted) {
-                setState(() {
+        setState(() {
           _homes = _homeBox.values.map((h) => h.toMap()).toList();
-          if (selectedIdBefore != null) {
-            final i = _homes.indexWhere((h) => h['id']?.toString() == selectedIdBefore);
-            if (i != -1) _selectedHomeIndex = i;
-          }
-          if (_selectedHomeIndex >= _homes.length) _selectedHomeIndex = 0;
+          _restoreSelection();
+          _loadCachedCounts();
           _loading = false;
         });
-      } else {
+      } else if (mounted) {
         setState(() {
           _loading = true;
           _error = null;
@@ -458,11 +680,9 @@ await _fetchAppliances();
 
     try {
       final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
-      var url = '${ApiConfig.submissionSearchUrl}?mobile=$plainMobile';
-      if (isSingleHomeRefresh) url += '&homeId=$homeId';
+      final url = ApiConfig.submissionSearchWith(plainMobile, homeId: isSingleHomeRefresh ? homeId : null);
 
       final response = await ApiClient.get(url);
-
       debugPrint('🏠 Home fetch status: ${response.statusCode}');
 
       if (response.statusCode == 200) {
@@ -474,7 +694,7 @@ await _fetchAppliances();
           final parsedHomes = rawHomes.map<Map<String, dynamic>>((h) {
             final roomsRaw = h['rooms'];
             final Map<String, List<Map<String, dynamic>>> rooms = {};
-            final Map<String, String> roomIds = {}; // roomKey -> backend room _id, needed for delete
+            final Map<String, String> roomIds = {}; // roomKey -> backend room _id
 
             if (roomsRaw is List) {
               for (final roomObj in roomsRaw) {
@@ -482,25 +702,25 @@ await _fetchAppliances();
                 final roomName = roomObj['roomName']?.toString();
                 final devicesRaw = roomObj['devices'];
                 if (roomName == null || devicesRaw is! List) continue;
-
                 if (roomName.toLowerCase() == _hiddenSetupRoomKey) continue;
 
                 final key = roomName.toLowerCase();
-                rooms[key] = devicesRaw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 
-                // Backend may key the room's own id as _id or roomId.
+                // append, don't overwrite
+                rooms.putIfAbsent(key, () => []).addAll(
+                      devicesRaw.map((e) => Map<String, dynamic>.from(e as Map)),
+                    );
+
                 final rid = (roomObj['_id'] ?? roomObj['roomId'])?.toString();
                 if (rid != null && rid.isNotEmpty) roomIds[key] = rid;
               }
             } else if (roomsRaw is Map) {
-              // Flat-map fallback format has no per-room id, so roomIds stays
-              // empty for those entries — deletion for such rooms falls back to
-              // the local-only removal path (see _confirmDeleteRoom).
               roomsRaw.forEach((key, value) {
                 if (value is List) {
                   if (key.toString().toLowerCase() == _hiddenSetupRoomKey) return;
-                  rooms[key.toString().toLowerCase()] =
-                      value.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+                  rooms.putIfAbsent(key.toString().toLowerCase(), () => []).addAll(
+                        value.map((e) => Map<String, dynamic>.from(e as Map)),
+                      );
                 }
               });
             }
@@ -514,86 +734,56 @@ await _fetchAppliances();
               'id': (h['_id'] ?? h['id'])?.toString(),
               'address': h['address']?.toString() ?? widget.address,
               'pincode': h['pincode']?.toString() ?? widget.pincode,
+              'homeName': h['homeName']?.toString(),
+              'latitude': h['latitude'],
+              'longitude': h['longitude'],
               'rooms': rooms,
               'roomIds': roomIds,
               'members': members,
             };
           }).toList();
 
-          // Dedupe homes — same address+pincode (or same id) collapse into ONE.
           final dedupedHomes = _dedupeHomes(parsedHomes);
 
+          // ---------- Single home refresh: ONLY that home is touched ----------
           if (isSingleHomeRefresh) {
-            if (dedupedHomes.isNotEmpty && mounted) {
-              // Backend might not filter strictly by homeId, so find the entry
-              // that actually matches; fall back to .first only if that fails.
-              final updated = dedupedHomes.firstWhere(
-                (h) => h['id']?.toString() == homeId,
-                orElse: () => dedupedHomes.first,
-              );
-              final idx = _homes.indexWhere((h) => h['id']?.toString() == homeId);
-              setState(() {
-                if (idx != -1) {
-                  _homes[idx] = updated;
-                } else {
-                  _homes.add(updated);
-                }
-                                final updatedRooms = updated['rooms'] as Map<String, List<Map<String, dynamic>>>;
-                _localExtraRoomsByHome[homeId]
-                    ?.removeWhere((key, _) => updatedRooms.containsKey(key));
-              });
-              await _homeBox.clear();
-              for (final h in _homes) {
-                await _homeBox.add(HomeModel.fromMap(h));
+            final matches = dedupedHomes.where((h) => h['id']?.toString() == homeId).toList();
+            if (matches.isEmpty || !mounted) return;
+
+            final updated = matches.first;
+            final idx = _homes.indexWhere((h) => h['id']?.toString() == homeId);
+            setState(() {
+              if (idx != -1) {
+                _homes[idx] = updated;
+              } else {
+                _homes.add(updated);
               }
+              _restoreSelection();
+            });
+            await _homeBox.clear();
+            for (final h in _homes) {
+              await _homeBox.add(HomeModel.fromMap(h));
             }
             return;
           }
 
-          // Full refresh path.
+          // ---------- Full refresh ----------
+          final ordered = _stableOrderHomes(_homes, dedupedHomes);
           await _homeBox.clear();
-          for (final h in dedupedHomes) {
+          for (final h in ordered) {
             await _homeBox.add(HomeModel.fromMap(h));
           }
 
-                    final previousSelectedId = selectedIdBefore;
-          final previousAddress = selectedAddressBefore;
-          final previousPincode = selectedPincodeBefore;
-          final previousHomesSnapshot = List<Map<String, dynamic>>.from(_homes);
-
           if (mounted) {
             setState(() {
-              _homes = _stableOrderHomes(previousHomesSnapshot, dedupedHomes);
-
-              int idx = -1;
-              if (previousSelectedId != null) {
-                idx = _homes.indexWhere((h) => h['id']?.toString() == previousSelectedId);
-              }
-              if (idx == -1 && previousAddress != null && previousAddress.isNotEmpty) {
-                idx = _homes.indexWhere((h) =>
-                    h['address']?.toString().trim().toLowerCase() == previousAddress &&
-                    h['pincode']?.toString().trim() == previousPincode);
-              }
-
-              if (idx != -1) {
-                _selectedHomeIndex = idx;
-              } else if (_selectedHomeIndex >= _homes.length) {
-                _selectedHomeIndex = 0;
-              }
-
-              // Only drop a local-extra room once the backend actually has it.
-                            // Only drop a local-extra room once the backend actually has it
-              // (checked for every home separately).
-              for (final h in _homes) {
-                final hid = h['id']?.toString();
-                if (hid == null) continue;
-                final hRooms = h['rooms'] as Map<String, List<Map<String, dynamic>>>;
-                _localExtraRoomsByHome[hid]
-                    ?.removeWhere((key, _) => hRooms.containsKey(key));
-              }
-
+              _homes = ordered;
+              _restoreSelection();
               _loading = false;
             });
+            // Homes are loaded -> coordinates known -> counts + provider cache.
+            _prefetchServiceCounts();
+            _prefetchAllApplianceProviders();
+            _fetchLatestTickets();
           }
           return;
         }
@@ -615,7 +805,7 @@ await _fetchAppliances();
       if (mounted) {
         setState(() {
           if (_homeBox.isEmpty) {
-            _error = 'Could not load your home. Pull down to retry.';
+            _error = AppStrings.homeLoadError;
           }
           _loading = false;
         });
@@ -625,9 +815,10 @@ await _fetchAppliances();
     }
   }
 
+  // Same address+pincode (or same id) collapse into ONE home.
   List<Map<String, dynamic>> _dedupeHomes(List<Map<String, dynamic>> homes) {
     final Map<String, Map<String, dynamic>> merged = {};
-    final List<String> order = []; // preserve first-seen order
+    final List<String> order = [];
     for (final home in homes) {
       final id = home['id']?.toString();
       final address = home['address']?.toString() ?? '';
@@ -642,6 +833,9 @@ await _fetchAppliances();
           'id': home['id'],
           'address': home['address'],
           'pincode': home['pincode'],
+          'homeName': home['homeName'],
+          'latitude': home['latitude'],
+          'longitude': home['longitude'],
           'rooms': roomsIn.map((k, v) => MapEntry(k, List<Map<String, dynamic>>.from(v))),
           'roomIds': Map<String, String>.from(roomIdsIn),
           'members': List<Map<String, dynamic>>.from(home['members'] as List),
@@ -659,24 +853,18 @@ await _fetchAppliances();
           }
         });
         final existingRoomIds = existing['roomIds'] as Map<String, String>;
-        final incomingRoomIds = (home['roomIds'] as Map<String, String>?) ?? {};
-        existingRoomIds.addAll(incomingRoomIds);
+        existingRoomIds.addAll((home['roomIds'] as Map<String, String>?) ?? {});
         final existingMembers = existing['members'] as List<Map<String, dynamic>>;
         final existingMobiles = existingMembers.map((m) => m['mobile']?.toString()).toSet();
-        final incomingMembers = home['members'] as List<Map<String, dynamic>>;
-        for (final m in incomingMembers) {
-          if (!existingMobiles.contains(m['mobile']?.toString())) {
-            existingMembers.add(m);
-          }
+        for (final m in home['members'] as List<Map<String, dynamic>>) {
+          if (!existingMobiles.contains(m['mobile']?.toString())) existingMembers.add(m);
         }
       }
     }
     return order.map((key) => merged[key]!).toList();
   }
 
-  // Keep tab order stable across refreshes — don't just trust whatever
-  // order the backend returns homes in, or the switcher chips visibly
-  // jump around every pull-to-refresh.
+  // Keep tab order stable across refreshes.
   List<Map<String, dynamic>> _stableOrderHomes(
     List<Map<String, dynamic>> previous,
     List<Map<String, dynamic>> incoming,
@@ -696,9 +884,7 @@ await _fetchAppliances();
     }
     for (final h in incoming) {
       final id = h['id']?.toString();
-      if (id == null || !used.contains(id)) {
-        ordered.add(h);
-      }
+      if (id == null || !used.contains(id)) ordered.add(h);
     }
     return ordered;
   }
@@ -707,28 +893,105 @@ await _fetchAppliances();
   // CURRENT HOME HELPERS
   // ---------------------------------------------------------------------
   Map<String, dynamic>? get _currentHome =>
-      _homes.isEmpty ? null : _homes[_selectedHomeIndex];
+      (_homes.isEmpty || _selectedHomeIndex >= _homes.length) ? null : _homes[_selectedHomeIndex];
+
+  // After any list change, point the index back at the SAME home (by id).
+  void _restoreSelection() {
+    if (_homes.isEmpty) {
+      _selectedHomeIndex = 0;
+      return;
+    }
+
+    // Pudhusa create aana home ah select pannanum na, adhu list la vandha udane pick pannu.
+    if (_pendingSelectHomeId != null) {
+      final p = _homes.indexWhere((h) => h['id']?.toString() == _pendingSelectHomeId);
+      if (p != -1) {
+        _selectedHomeIndex = p;
+        _selectedHomeId = _pendingSelectHomeId;
+        _pendingSelectHomeId = null;
+        return;
+      }
+    }
+
+    if (_selectedHomeId != null) {
+      final i = _homes.indexWhere((h) => h['id']?.toString() == _selectedHomeId);
+      if (i != -1) {
+        _selectedHomeIndex = i;
+        return;
+      }
+    }
+    if (_selectedHomeIndex >= _homes.length) _selectedHomeIndex = 0;
+    _selectedHomeId = _homes[_selectedHomeIndex]['id']?.toString();
+  }
 
   Map<String, List<Map<String, dynamic>>> get _currentRooms =>
       (_currentHome?['rooms'] as Map<String, List<Map<String, dynamic>>>?) ?? {};
 
-  Map<String, String> get _currentRoomIds =>
-      (_currentHome?['roomIds'] as Map<String, String>?) ?? {};
+  // ALL devices of the current home, flattened (rooms are not shown anymore).
+  List<Map<String, dynamic>> get _allDevices =>
+      _currentRooms.values.expand((items) => items).toList();
 
-  List<Map<String, dynamic>> get _currentMembers =>
-      (_currentHome?['members'] as List<Map<String, dynamic>>?) ?? [];
+  // Same devices wrapped as DeviceEntry (needed by the common details sheet).
+  List<DeviceEntry> get _allDeviceEntries {
+    final out = <DeviceEntry>[];
+    _currentRooms.forEach((roomKey, items) {
+      for (final item in items) {
+        out.add(DeviceEntry(
+          homeId: _currentHomeId,
+          homeAddress: _currentAddress,
+          pincode: _currentPincode,
+          roomKey: roomKey,
+          roomName: roomKey.isNotEmpty
+              ? '${roomKey[0].toUpperCase()}${roomKey.substring(1)}'
+              : roomKey,
+          raw: item,
+          latitude: _searchLat,
+          longitude: _searchLng,
+        ));
+      }
+    });
+    return out;
+  }
 
   String? get _currentHomeId => _currentHome?['id']?.toString();
   String get _currentAddress => _currentHome?['address']?.toString() ?? widget.address;
-  String get _currentPincode => _currentHome?['pincode']?.toString() ?? widget.pincode;
-    void _notifySelectedHome() {
-    widget.onSelectedHomeChanged?.call(_currentHomeId, _currentAddress, _currentPincode);
+
+  // Empty-string pincode on the home falls back to the widget pincode.
+  String get _currentPincode {
+    final p = _currentHome?['pincode']?.toString().trim() ?? '';
+    return p.isNotEmpty ? p : widget.pincode;
+  }
+
+  double? get _currentHomeLat =>
+      double.tryParse(_currentHome?['latitude']?.toString() ?? '');
+  double? get _currentHomeLng =>
+      double.tryParse(_currentHome?['longitude']?.toString() ?? '');
+
+  // Registered home -> home oda saved lat/lng (illana GPS). Register aagala -> GPS.
+  double? get _searchLat =>
+      _hasRegisteredHome ? (_currentHomeLat ?? _lat) : _lat;
+  double? get _searchLng =>
+      _hasRegisteredHome ? (_currentHomeLng ?? _lng) : _lng;
+
+  void _notifySelectedHome() {
+    final id = _currentHomeId;
+    final addr = _currentAddress;
+    final pin = _currentPincode;
+    if (id == _lastNotifiedId && addr == _lastNotifiedAddress && pin == _lastNotifiedPincode) {
+      return;
+    }
+    _lastNotifiedId = id;
+    _lastNotifiedAddress = addr;
+    _lastNotifiedPincode = pin;
+    widget.onSelectedHomeChanged?.call(id, addr, pin);
   }
 
   String _homeLabel(Map<String, dynamic> home, int index) {
+    final saved = home['homeName']?.toString().trim() ?? '';
+    if (saved.isNotEmpty && saved.toLowerCase() != 'default home') return saved;
     final address = home['address']?.toString() ?? '';
     final firstPart = address.split(',').first.trim();
-    return firstPart.isNotEmpty ? firstPart : 'Home ${index + 1}';
+    return firstPart.isNotEmpty ? firstPart : AppStrings.homeN(index + 1);
   }
 
   bool _isDefaultHome(Map<String, dynamic> home) {
@@ -745,169 +1008,80 @@ await _fetchAppliances();
     return null;
   }
 
-  List<MapEntry<String, String>> get _displayRooms {
-    final entries = <MapEntry<String, String>>[];
-    final realKeys = _currentRooms.keys.toList()..sort();
-    for (final key in realKeys) {
-      final display = key.isNotEmpty ? '${key[0].toUpperCase()}${key.substring(1)}' : key;
-      entries.add(MapEntry(key, display));
-    }
-    _localExtraRooms.forEach((key, display) {
-      if (!_currentRooms.containsKey(key)) entries.add(MapEntry(key, display));
-    });
-    return entries;
+  void _requestScan() {
+    widget.onScanTap?.call(
+      homeId: _currentHomeId,
+      address: _currentAddress,
+      pincode: _currentPincode,
+    );
+  }
+
+  void _openDevicesTabWith(String filter) {
+    devicesFilterRequest.value = filter;
+    widget.onOpenDevices?.call(filter);
+  }
+
+  // Card tap -> common details sheet (same as Devices tab).
+  void _openDeviceDetails(DeviceEntry e) {
+    showDeviceDetailsSheet(
+      context,
+      e,
+      mobileNumber: widget.mobileNumber,
+      name: _displayName,
+      onChanged: () {
+        if (_currentHomeId != null) {
+          _fetchAppliances(homeId: _currentHomeId);
+        } else {
+          _fetchAppliances();
+        }
+      },
+    );
   }
 
   // ---------------------------------------------------------------------
-  // WARRANTY / STATS / ALERTS
+  // WARRANTY HELPERS
+  // ---------------------------------------------------------------------
+  DateTime? _expiryOf(Map<String, dynamic> item) {
+    return WarrantyUtils.parseExpiry(
+      item['warranty']?.toString(),
+      referenceDate: DateTime.tryParse(item['createdAt']?.toString() ?? ''),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // STATS
   // ---------------------------------------------------------------------
   Map<String, int> _computeStats() {
-    int devices = 0;
-    int warrantyOk = 0;
+    int active = 0;
     int attention = 0;
     final now = DateTime.now();
+    final devices = _allDevices;
 
-    _currentRooms.forEach((_, items) {
-      for (final item in items) {
-        devices++;
-        final expiry = WarrantyUtils.parseExpiry(
-          item['warranty']?.toString(),
-          referenceDate: DateTime.tryParse(item['createdAt']?.toString() ?? ''),
-        );
-        if (expiry != null && expiry.isAfter(now)) {
-          warrantyOk++;
-        } else {
-          attention++;
-        }
-      }
-    });
-
-    return {
-      'devices': devices,
-      'warranty': warrantyOk,
-      'attention': attention,
-      'rooms': _currentRooms.length,
-    };
-  }
-
-  List<Map<String, String>> _computeAlerts() {
-    final alerts = <Map<String, String>>[];
-    final now = DateTime.now();
-
-    _currentRooms.forEach((roomKey, items) {
-      for (final item in items) {
-        final product = item['product']?.toString() ?? 'Appliance';
-        final brand = item['brand']?.toString() ?? '';
-        final label = brand.isNotEmpty && brand.toUpperCase() != 'N/A' ? '$brand $product' : product;
-        final expiry = WarrantyUtils.parseExpiry(
-          item['warranty']?.toString(),
-          referenceDate: DateTime.tryParse(item['createdAt']?.toString() ?? ''),
-        );
-
-        if (expiry != null) {
-          final daysLeft = expiry.difference(now).inDays;
-          if (daysLeft < 0) {
-            final daysSinceExpiry = -daysLeft;
-            alerts.add({
-              'type': 'danger',
-              'title': 'Warranty expired',
-              'subtitle': '$label — expired $daysSinceExpiry day${daysSinceExpiry == 1 ? '' : 's'} ago',
-            });
-          } else if (daysLeft <= 30) {
-            alerts.add({
-              'type': 'warning',
-              'title': 'Expiring soon',
-              'subtitle': '$label warranty — $daysLeft days left',
-            });
-          }
-        }
-      }
-    });
-
-    return alerts.take(4).toList();
-  }
-
-  // Deletes a room on the backend and unassigns its devices there. Only
-  // called for rooms that have a real backend roomId.
-  Future<bool> _submitDeleteRoom(String homeId, String roomId) async {
-    try {
-      final response = await ApiClient.delete(
-        ApiConfig.deleteRoomUrl(homeId),
-        body: {'roomId': roomId, 'homeId': homeId},
-      );
-
-      debugPrint('🗑️ Delete room status: ${response.statusCode}');
-      debugPrint('🗑️ Delete room body: ${response.body}');
-
-      if (!mounted) return false;
-
-      if (response.statusCode == 200) {
-        return true;
+    for (final item in devices) {
+      final expiry = _expiryOf(item);
+      if (expiry == null) continue;
+      if (expiry.isAfter(now)) {
+        active++;
+        if (expiry.difference(now).inDays <= 30) attention++; // expiring soon
       } else {
-        final data = jsonDecode(response.body);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['message']?.toString() ?? 'Could not delete room.')),
-        );
-        return false;
+        attention++; // expired
       }
-    } catch (e) {
-      debugPrint('❌ Delete room error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Network error. Try again.')),
-        );
-      }
-      return false;
-    }
-  }
-
-  // Confirms, then deletes a room — via backend (if it has a real roomId) or
-  // purely client-side (locally-created empty room).
-  Future<void> _confirmDeleteRoom(String roomKey, String displayName) async {
-    final ok = await showConfirmActionDialog(
-      context,
-      title: 'Delete room?',
-      content: '$displayName and any devices in it will be removed. This cannot be undone.',
-    );
-    if (ok != true) return;
-
-    final homeId = _currentHomeId;
-    final roomId = _currentRoomIds[roomKey];
-
-    // Local-only empty room — nothing on the backend to delete.
-    if (homeId == null || roomId == null) {
-      setState(() => _localExtraRooms.remove(roomKey));
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$displayName removed ✅')),
-        );
-      }
-      return;
     }
 
-    final success = await _submitDeleteRoom(homeId, roomId);
-    if (success) {
-      setState(() => _localExtraRooms.remove(roomKey));
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$displayName removed ✅')),
-        );
-      }
-      _fetchAppliances(homeId: homeId);
-    }
+    return {'devices': devices.length, 'active': active, 'attention': attention};
   }
 
   // ---------------------------------------------------------------------
-  // ROOM DETAIL / ADD ROOM
+  // DEVICES SCREEN (re-uses the old room detail screen, shows ALL devices)
   // ---------------------------------------------------------------------
-  void _openRoomDetail(String roomKey, String displayName) {
+  void _openDevicesScreen() {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => _RoomDetailScreen(
-          roomKey: roomKey,
-          roomName: displayName,
-          items: _currentRooms[roomKey] ?? [],
+        builder: (_) => RoomDetailScreen(
+          roomKey: _defaultRoomName.toLowerCase(),
+          roomName: AppStrings.allDevices,
+          items: _allDevices,
           iconForAppliance: _iconForAppliance,
           mobileNumber: widget.mobileNumber,
           address: _currentAddress,
@@ -925,567 +1099,245 @@ await _fetchAppliances();
     });
   }
 
-  // ---------------------------------------------------------------------
-  // ADD A ROOM — 3-step guided flow
-  // ---------------------------------------------------------------------
-  void _openAddRoomDialog() {
-    int step = 0;
-    Map<String, dynamic>? selectedType;
-    final nameController = TextEditingController();
-    String createdDisplay = '';
+  // Devices that live in the "Default" home (skip-flow).
+  void _openDefaultHomeDevices() {
+    final dh = _defaultHome;
+    if (dh == null) return;
+    final rooms = (dh['rooms'] as Map<String, List<Map<String, dynamic>>>?) ?? {};
+    final items = rooms.values.expand((l) => l).toList();
 
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (dialogContext, setDialogState) {
-            Widget dots() {
-              return Row(
-                children: List.generate(3, (i) {
-                  final active = i <= step;
-                  return Container(
-                    margin: const EdgeInsets.only(right: 5),
-                    width: 16,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: active ? AppColors.primary : AppColors.borderSubtle,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  );
-                }),
-              );
-            }
-
-            // ---------------- STEP 1 : Pick room type ----------------
-            Widget buildStep1() {
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Add a room', style: AppText.dialogTitle),
-                      InkWell(
-                        onTap: () => Navigator.pop(dialogContext),
-                        borderRadius: BorderRadius.circular(20),
-                        child: const Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 20),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  const Text('Choose the room type', style: AppText.faintCaption),
-                  const SizedBox(height: 10),
-                  dots(),
-                  const SizedBox(height: 16),
-                  const Text('COMMON ROOMS',
-                      style: TextStyle(color: AppColors.primary, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
-                  const SizedBox(height: 10),
-                  GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: _roomTypes.length,
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      mainAxisSpacing: 10,
-                      crossAxisSpacing: 10,
-                      childAspectRatio: 1.5,
-                    ),
-                    itemBuilder: (context, i) {
-                      final type = _roomTypes[i];
-                      final isSelected = selectedType?['key'] == type['key'];
-                      final color = type['color'] as Color;
-                      return InkWell(
-                        onTap: () => setDialogState(() => selectedType = type),
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: isSelected ? color.withValues(alpha: 0.12) : AppColors.cardBgAlt,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isSelected ? color : AppColors.borderSubtle,
-                              width: isSelected ? 1.4 : 1,
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: BoxDecoration(
-                                  color: color.withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Icon(type['icon'] as IconData, color: color, size: 18),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(type['label'] as String,
-                                  style: const TextStyle(color: AppColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w600)),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: selectedType == null
-                          ? null
-                          : () {
-                              final key = selectedType!['key'] as String;
-                              final suggestions = _roomNameSuggestions[key];
-                              nameController.text = (key != 'custom' && suggestions != null && suggestions.isNotEmpty)
-                                  ? suggestions.first
-                                  : '';
-                              setDialogState(() => step = 1);
-                            },
-                      child: const Text('Continue', style: AppText.button),
-                    ),
-                  ),
-                ],
-              );
-            }
-
-            // ---------------- STEP 2 : Name the room ----------------
-            Widget buildStep2() {
-              final type = selectedType!;
-              final color = type['color'] as Color;
-              final key = type['key'] as String;
-              final suggestions = key == 'custom' ? <String>[] : (_roomNameSuggestions[key] ?? []);
-              final homeLabel = _currentAddress.isNotEmpty ? _currentAddress.split(',').first.trim() : 'Home';
-
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Name this room', style: AppText.dialogTitle),
-                      InkWell(
-                        onTap: () => Navigator.pop(dialogContext),
-                        borderRadius: BorderRadius.circular(20),
-                        child: const Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 20),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text('${type['label']} selected', style: AppText.faintCaption),
-                  const SizedBox(height: 10),
-                  dots(),
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: color.withValues(alpha: 0.6)),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(color: color.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(10)),
-                          child: Icon(type['icon'] as IconData, color: color, size: 20),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(type['label'] as String,
-                                  style: const TextStyle(color: AppColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w700)),
-                              Text('$homeLabel home', style: AppText.caption),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('ROOM NAME',
-                      style: TextStyle(color: AppColors.primary, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
-                  const SizedBox(height: 8),
-                  AppDialogField(controller: nameController, hint: 'e.g. Living Hall'),
-                  const SizedBox(height: 4),
-                  const Text('Give it a name that helps you identify it quickly', style: AppText.faintCaption),
-                  if (suggestions.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    const Text('QUICK SUGGESTIONS',
-                        style: TextStyle(color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: suggestions.map((s) {
-                        final isChosen = nameController.text.trim() == s;
-                        return InkWell(
-                          onTap: () => setDialogState(() => nameController.text = s),
-                          borderRadius: BorderRadius.circular(20),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                            decoration: BoxDecoration(
-                              color: isChosen ? AppColors.primarySoft : AppColors.cardBgAlt,
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(color: isChosen ? AppColors.primary : AppColors.borderSubtle),
-                            ),
-                            child: Text(s,
-                                style: TextStyle(
-                                    color: isChosen ? AppColors.primary : AppColors.textSecondary, fontSize: 12.5)),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppColors.cardBgAlt,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.home_outlined, size: 14, color: AppColors.textMuted),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text('Adding to: $_currentAddress',
-                              maxLines: 2, overflow: TextOverflow.ellipsis, style: AppText.caption),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: () {
-                        final name = nameController.text.trim();
-                        if (name.isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Enter a room name.')),
-                          );
-                          return;
-                        }
-                        final roomKey = name.toLowerCase();
-                        if (_currentRooms.containsKey(roomKey) || _localExtraRooms.containsKey(roomKey)) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('This room already exists.')),
-                          );
-                          return;
-                        }
-                        createdDisplay = name;
-                        setState(() => _localExtraRooms[roomKey] = name);
-                        setDialogState(() => step = 2);
-                      },
-                      child: const Text('Create room', style: AppText.button),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: TextButton(
-                      onPressed: () => setDialogState(() => step = 0),
-                      child: const Text('← Back', style: TextStyle(color: AppColors.textMuted)),
-                    ),
-                  ),
-                ],
-              );
-            }
-
-            // ---------------- STEP 3 : Room added / quick devices ----------------
-            Widget buildStep3() {
-              final type = selectedType!;
-              final key = type['key'] as String;
-              final devices = _quickDeviceSuggestions[key] ??
-                  const [
-                    {'label': 'Appliance', 'icon': Icons.devices_other_rounded},
-                  ];
-              final homeLabel = _currentAddress.isNotEmpty ? _currentAddress.split(',').first.trim() : 'Home';
-
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Room added', style: AppText.dialogTitle),
-                      InkWell(
-                        onTap: () => Navigator.pop(dialogContext),
-                        borderRadius: BorderRadius.circular(20),
-                        child: const Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 20),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-  '$homeLabel — ${(_displayName.isNotEmpty && _displayName.toLowerCase() != 'guest') ? _displayName : "You"}',
-  style: AppText.faintCaption,
-),
-                  const SizedBox(height: 10),
-                  dots(),
-                  const SizedBox(height: 16),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.success.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.success.withValues(alpha: 0.5)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('$createdDisplay created',
-                            style: const TextStyle(color: AppColors.success, fontSize: 15, fontWeight: FontWeight.w700)),
-                        const SizedBox(height: 2),
-                        Text('$homeLabel home · 0 devices so far', style: AppText.caption),
-                      ],
-                    ),
-                  ),
-                                    const SizedBox(height: 18),
-                  const Text("Suggested devices for this room",
-                      style: TextStyle(color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 10),
-                  // Suggestions only: not tappable.
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: devices.map((d) {
-                      final label = d['label'] as String;
-                      final icon = d['icon'] as IconData;
-                      return Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: AppColors.cardBgAlt,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: AppColors.borderSubtle),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(icon, size: 14, color: AppColors.textSecondary),
-                            const SizedBox(width: 6),
-                            Text(label,
-                                style: const TextStyle(color: AppColors.textSecondary, fontSize: 12.5)),
-                          ],
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Add manually (above the scan button)
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        side: const BorderSide(color: AppColors.primary),
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: () {
-                        Navigator.pop(dialogContext);
-                        _openManualAddDialog(initialRoom: createdDisplay);
-                      },
-                      icon: const Icon(Icons.edit_note_rounded, size: 18, color: AppColors.primary),
-                      label: const Text('Add manually',
-                          style: TextStyle(color: AppColors.primary, fontSize: 14, fontWeight: FontWeight.w600)),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: () {
-                        Navigator.pop(dialogContext);
-                        widget.onScanTap?.call(
-                          homeId: _currentHomeId,
-                          address: _currentAddress,
-                          pincode: _currentPincode,
-                          knownRooms: _displayRooms.map((e) => e.value).toList(),
-                        );
-                      },
-                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 16, color: AppColors.textPrimary),
-                      label: const Text('Scan and add first device', style: AppText.button),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: TextButton(
-                      onPressed: () => Navigator.pop(dialogContext),
-                      child: const Text('Done — go to home', style: TextStyle(color: AppColors.textMuted)),
-                    ),
-                  ),
-                ],
-              );
-            }
-
-            return Dialog(
-              backgroundColor: AppColors.cardBg,
-              shape: AppDecor.dialogShape,
-              insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.85),
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: SingleChildScrollView(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 200),
-                      child: KeyedSubtree(
-                        key: ValueKey(step),
-                        child: step == 0 ? buildStep1() : (step == 1 ? buildStep2() : buildStep3()),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RoomDetailScreen(
+          roomKey: _defaultRoomName.toLowerCase(),
+          roomName: AppStrings.allDevices,
+          items: items,
+          iconForAppliance: _iconForAppliance,
+          mobileNumber: widget.mobileNumber,
+          address: dh['address']?.toString() ?? widget.address,
+          pincode: dh['pincode']?.toString() ?? widget.pincode,
+          name: _displayName,
+          homeId: dh['id']?.toString(),
+        ),
+      ),
+    ).then((_) => _fetchAppliances());
   }
 
   // ---------------------------------------------------------------------
   // ADD HOME — pushes AddressScreen (isAddingHome: true).
+  //  REGISTER flow : user has only the Guest/"Default" home -> UPDATE it.
+  //  ADD-HOME flow : user already has a registered home -> CREATE a new one.
   // ---------------------------------------------------------------------
-  // home_tab.dart — REPLACE the existing `_openAddHomeDialog` with this.
-// (_isDefaultHome can stay as it is.)
+  void _openAddHomeDialog() async {
+    final bool isRegisterFlow = !_hasRegisteredHome;
 
-void _openAddHomeDialog() async {
-  // REGISTER flow  : user has NO registered home yet (only the Guest/"Default"
-  //                  home) -> the new address must UPDATE that Default home.
-  // ADD-HOME flow  : user already has a registered home -> always CREATE a
-  //                  new home, never touch the Default one.
- final bool isRegisterFlow = !_hasRegisteredHome;
+    String? existingDefaultId;
+    if (isRegisterFlow) {
+      existingDefaultId = _defaultHome?['id']?.toString();
+    }
 
-String? existingDefaultId;
-if (isRegisterFlow) {
-  final dh = _defaultHome;
-  if (dh != null) existingDefaultId = dh['id']?.toString();
-}
+    debugPrint('🏠 isRegisterFlow=$isRegisterFlow existingDefaultId=$existingDefaultId');
 
-  debugPrint('🏠 isRegisterFlow=$isRegisterFlow existingDefaultId=$existingDefaultId');
-  debugPrint('🏠 homes=${_homes.map((h) => "${h['id']} -> ${h['address']}").toList()}');
-
-  final result = await Navigator.push<Map<String, String>>(
-    context,
-    MaterialPageRoute(
-      builder: (_) => AddressScreen(
-        mobileNumber: widget.mobileNumber,
-        isAddingHome: true,
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AddressScreen(
+          mobileNumber: widget.mobileNumber,
+          isAddingHome: true,
+        ),
       ),
-    ),
-  );
+    );
 
-  if (result == null || !mounted) return;
+    if (result == null || !mounted) return;
 
-  final newAddress = result['address'] ?? '';
-  final newPincode = result['pincode'] ?? '';
-  if (newAddress.isEmpty) return;
-final newName = (result['name'] ?? '').toString().trim();
-if (newName.isNotEmpty) setState(() => _nameOverride = newName);
-  // ---------- UPDATE the Default (Guest) home ----------
-  if (existingDefaultId != null) {
-    debugPrint('✏️ Updating Default home $existingDefaultId -> $newAddress');
-    final ok = await _submitAddressUpdate(existingDefaultId, newAddress, newPincode);
-    if (ok && mounted) {
-      if (newName.isNotEmpty) {
-  setState(() => _nameOverride = newName);
-  await SessionManager.saveSession(
-    mobileNumber: widget.mobileNumber,
-    address: newAddress,
-    pincode: newPincode,
-    name: newName,
-    homeId: existingDefaultId,
-  );
-}
-      await _fetchAppliances(homeId: existingDefaultId);
-      if (!mounted) return;
-            setState(() {
-        final idx = _homes.indexWhere((h) => h['id']?.toString() == existingDefaultId);
-        if (idx != -1) _selectedHomeIndex = idx;
-        _serviceCounts.clear();
-      });
-      await SessionManager.updateHomeId(existingDefaultId);
-      _notifySelectedHome();
-      _prefetchServiceCounts();
-    }
-    return;
-  }
+    final newAddress = result['address']?.toString() ?? '';
+    final newPincode = result['pincode']?.toString() ?? '';
+    if (newAddress.isEmpty) return;
+    final newName = (result['name'] ?? '').toString().trim();
+    final enteredHomeName = (result['homeName'] ?? '').toString().trim();
+    final pinLat = (result['latitude'] as num?)?.toDouble();
+    final pinLng = (result['longitude'] as num?)?.toDouble();
+    final firstPart = newAddress.split(',').first.trim();
+    if (newName.isNotEmpty) setState(() => _nameOverride = newName);
 
-  // ---------- CREATE a brand-new home ----------
-  debugPrint('🆕 Creating NEW home -> $newAddress');
-  final newHomeId = await _createNewHomeRecord(
-    address: newAddress,
-    pincode: newPincode,
-    name: newName.isNotEmpty ? newName : _displayName,
-    homeName: newAddress.split(',').first.trim().isNotEmpty
-        ? newAddress.split(',').first.trim()
-        : 'Home ${_homes.length + 1}',
-  );
-
-  if (newHomeId == null) {
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not create the new home. Try again.')),
+    // ---------- UPDATE the Default (Guest) home ----------
+    if (existingDefaultId != null) {
+      debugPrint('✏️ Updating Default home $existingDefaultId -> $newAddress');
+      final ok = await _submitAddressUpdate(
+        existingDefaultId,
+        newAddress,
+        newPincode,
+        homeName: enteredHomeName.isNotEmpty
+            ? enteredHomeName
+            : (firstPart.isNotEmpty ? firstPart : 'Home'),
+        name: newName.isNotEmpty ? newName : null,
+        latitude: pinLat,
+        longitude: pinLng,
       );
+      if (ok && mounted) {
+        if (newName.isNotEmpty) {
+          setState(() => _nameOverride = newName);
+          widget.onNameChanged?.call(newName);
+          await SessionManager.saveSession(
+            mobileNumber: widget.mobileNumber,
+            address: newAddress,
+            pincode: newPincode,
+            name: newName,
+            homeId: existingDefaultId,
+          );
+        }
+        await _fetchAppliances(homeId: existingDefaultId);
+        if (!mounted) return;
+        setState(() {
+          final idx = _homes.indexWhere((h) => h['id']?.toString() == existingDefaultId);
+          if (idx != -1) {
+            _selectedHomeIndex = idx;
+            _selectedHomeId = existingDefaultId;
+          }
+          _loadCachedCounts();
+        });
+        await SessionManager.updateHomeId(existingDefaultId);
+        _notifySelectedHome();
+        _fetchLatestTickets();
+        _prefetchServiceCounts();
+        _prefetchAllApplianceProviders();
+      }
+      return;
     }
-    return;
-  }
+
+    // ---------- CREATE a brand-new home ----------
+    debugPrint('🆕 Creating NEW home -> $newAddress');
+    final newHomeId = await _createNewHomeRecord(
+      address: newAddress,
+      pincode: newPincode,
+      name: newName.isNotEmpty ? newName : _displayName,
+      homeName: enteredHomeName.isNotEmpty
+          ? enteredHomeName
+          : (firstPart.isNotEmpty ? firstPart : AppStrings.homeN(_homes.length + 1)),
+      latitude: pinLat,
+      longitude: pinLng,
+    );
+
+    if (newHomeId == null) {
+      _snack(AppStrings.couldNotCreateHome);
+      return;
+    }
 
     while (_fetchInFlight) {
-    await Future.delayed(const Duration(milliseconds: 100));
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    await _fetchAppliances();
+    if (!mounted) return;
+    setState(() {
+      final idx = _homes.indexWhere((h) => h['id']?.toString() == newHomeId);
+      _selectedHomeIndex = idx != -1 ? idx : (_homes.isEmpty ? 0 : _homes.length - 1);
+      _selectedHomeId = _homes.isNotEmpty ? _homes[_selectedHomeIndex]['id']?.toString() : null;
+      _loadCachedCounts();
+    });
+    await SessionManager.updateHomeId(newHomeId);
+    _notifySelectedHome();
+_fetchLatestTickets(); // add
+_prefetchServiceCounts();
+_prefetchAllApplianceProviders();
+_snack(AppStrings.homeAdded);
   }
-  await _fetchAppliances();
-  if (!mounted) return;
-  setState(() {
-    final idx = _homes.indexWhere((h) => h['id']?.toString() == newHomeId);
-    _selectedHomeIndex = idx != -1 ? idx : _homes.length - 1;
-    _serviceCounts.clear();
-  });
-  await SessionManager.updateHomeId(newHomeId);
-  _notifySelectedHome();
-  _prefetchServiceCounts();
 
-  if (mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Home added ✅')),
+  // ── Edit the currently selected home (name / address / pincode) ──
+  void _openEditHomeDialog() {
+    final home = _currentHome;
+    final homeId = home?['id']?.toString();
+    if (home == null || homeId == null) return;
+
+    final savedName = home['homeName']?.toString().trim() ?? '';
+    final nameController = TextEditingController(
+        text: savedName.toLowerCase() == 'default home' ? '' : savedName);
+    final addressController =
+        TextEditingController(text: home['address']?.toString() ?? '');
+    final pincodeController =
+        TextEditingController(text: home['pincode']?.toString() ?? '');
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          backgroundColor: AppColors.cardBg,
+          shape: AppDecor.dialogShape,
+          title: const Text('Edit home', style: AppText.dialogTitle),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AppDialogField(controller: nameController, hint: 'Home name'),
+                const SizedBox(height: 12),
+                AppDialogField(controller: addressController, hint: 'Address'),
+                const SizedBox(height: 12),
+                AppDialogField(
+                    controller: pincodeController,
+                    hint: 'Pincode',
+                    keyboardType: TextInputType.number,
+                    maxLength: 6),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
+              child: Text(AppStrings.cancel, style: TextStyle(color: AppColors.textMuted)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      final newAddress = addressController.text.trim();
+                      final newPincode = pincodeController.text.trim();
+                      final newName = nameController.text.trim();
+                      if (newAddress.isEmpty) {
+                        _snack('Please enter the address');
+                        return;
+                      }
+                      setDialogState(() => isSaving = true);
+                      final ok = await _submitAddressUpdate(
+                        homeId,
+                        newAddress,
+                        newPincode,
+                        homeName: newName.isNotEmpty ? newName : null,
+                      );
+                      if (dialogContext.mounted) Navigator.pop(dialogContext);
+                      if (ok && mounted) {
+                        await _fetchAppliances(homeId: homeId);
+                        if (!mounted) return;
+                        setState(_loadCachedCounts);
+                        _notifySelectedHome();
+                        _prefetchServiceCounts();
+                        _prefetchAllApplianceProviders();
+                      }
+                    },
+              child: isSaving
+                  ? SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          color: AppColors.onPrimary, strokeWidth: 2))
+                  : Text(AppStrings.save, style: TextStyle(color: AppColors.onPrimary)),
+            ),
+          ],
+        ),
+      ),
     );
   }
-}
 
-  // Creates a brand-new home record on the backend and returns its homeId.
+  // Creates a brand-new home on the backend and returns its homeId.
   Future<String?> _createNewHomeRecord({
     required String address,
     required String pincode,
     required String name,
     required String homeName,
+    double? latitude,
+    double? longitude,
   }) async {
     try {
       final authToken = await FirebaseAuth.instance.currentUser?.getIdToken();
@@ -1494,11 +1346,7 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
 
       if (authToken == null) {
         debugPrint('❌ No Firebase auth token — user not signed in?');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Please sign in again to add a home.')),
-          );
-        }
+        _snack(AppStrings.signInAgainToAddHome);
         return null;
       }
 
@@ -1516,6 +1364,10 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
           'address': address,
           'pincode': pincode,
           'homeName': homeName,
+          if (latitude != null && longitude != null) ...{
+            'latitude': latitude,
+            'longitude': longitude,
+          },
           'PlatformInfo': {
             'device': {
               'deviceId': deviceId,
@@ -1527,7 +1379,6 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
       );
 
       debugPrint('🏠 Create home status: ${response.statusCode}');
-      debugPrint('🏠 Create home body: ${response.body}');
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         final data = jsonDecode(response.body);
@@ -1545,444 +1396,40 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
     return null;
   }
 
-  // ---------------------------------------------------------------------
-  // EDIT HOME ADDRESS
-  // ---------------------------------------------------------------------
-  void _openEditAddressDialog(int index, Map<String, dynamic> home) {
-    final addressController = TextEditingController(text: home['address']?.toString() ?? '');
-    final pincodeController = TextEditingController(text: home['pincode']?.toString() ?? '');
-    final homeId = home['id']?.toString();
-    bool isSaving = false;
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (dialogContext, setDialogState) {
-            return AlertDialog(
-              backgroundColor: AppColors.cardBg,
-              shape: AppDecor.dialogShape,
-              title: const Text('Edit Address', style: AppText.dialogTitle),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AppDialogField(controller: addressController, hint: 'Address'),
-                  const SizedBox(height: 10),
-                  AppDialogField(
-                    controller: pincodeController,
-                    hint: 'Pincode',
-                    keyboardType: TextInputType.number,
-                    maxLength: 6,
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
-                  child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-                  onPressed: isSaving
-                      ? null
-                      : () async {
-                          final newAddress = addressController.text.trim();
-                          final newPincode = pincodeController.text.trim();
-
-                          if (newAddress.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Enter the address.')),
-                            );
-                            return;
-                          }
-                          if (homeId == null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Cannot update this home right now.')),
-                            );
-                            return;
-                          }
-
-                          setDialogState(() => isSaving = true);
-                          final ok = await _submitAddressUpdate(homeId, newAddress, newPincode);
-                          if (dialogContext.mounted) Navigator.pop(dialogContext);
-                          if (ok && mounted) {
-                            _fetchAppliances(homeId: homeId);
-                          }
-                        },
-                  child: isSaving
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(color: AppColors.textPrimary, strokeWidth: 2),
-                        )
-                      : const Text('Save', style: TextStyle(color: AppColors.textPrimary)),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Future<bool> _submitAddressUpdate(String homeId, String address, String pincode) async {
+  Future<bool> _submitAddressUpdate(
+    String homeId,
+    String address,
+    String pincode, {
+    String? homeName,
+    String? name,
+    double? latitude,
+    double? longitude,
+  }) async {
     final result = await EntityUpdateService.update(
       homeId: homeId,
       address: address,
       pincode: pincode.isNotEmpty ? pincode : null,
+      homeName: homeName,
+      name: name,
+      latitude: latitude,
+      longitude: longitude,
     );
 
     if (!mounted) return false;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(result['success'] == true
-            ? 'Address updated successfully ✅'
-            : (result['message']?.toString() ?? 'Failed to update address')),
-      ),
-    );
+    _snack(result['success'] == true
+        ? AppStrings.addressUpdated
+        : (result['message']?.toString() ?? AppStrings.addressUpdateFailed));
     return result['success'] == true;
   }
 
   // ---------------------------------------------------------------------
-  // ADD MEMBER — Contacts-only
+  // MANUAL ADD — product / brand / warranty. No room: always "Default".
   // ---------------------------------------------------------------------
-  void _openAddMemberDialog() {
-    String? pickedName;
-    String? pickedMobile;
-    bool isSubmitting = false;
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (dialogContext, setDialogState) {
-            Future<void> pickFromContacts() async {
-              final granted = await FlutterContacts.requestPermission();
-              if (!granted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Contacts permission denied.')),
-                );
-                return;
-              }
-              final contact = await FlutterContacts.openExternalPick();
-              if (contact == null) return;
-
-              // openExternalPick sometimes returns without full details.
-              final full = await FlutterContacts.getContact(contact.id);
-              if (full == null) return;
-
-              String phone = full.phones.isNotEmpty ? full.phones.first.number : '';
-              // Keep only digits, then take the last 10 (strips +91 etc.)
-              phone = phone.replaceAll(RegExp(r'\D'), '');
-              if (phone.length > 10) phone = phone.substring(phone.length - 10);
-
-              if (phone.length != 10) {
-                if (dialogContext.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('This contact has no valid 10-digit number.')),
-                  );
-                }
-                return;
-              }
-
-              setDialogState(() {
-                pickedName = full.displayName;
-                pickedMobile = phone;
-              });
-            }
-
-            return AlertDialog(
-              backgroundColor: AppColors.cardBg,
-              shape: AppDecor.dialogShape,
-              title: const Text('Add Member', style: AppText.dialogTitle),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'They will be able to see and manage all appliances in this home.',
-                    style: AppText.faintCaption,
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: pickFromContacts,
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 11),
-                        side: const BorderSide(color: AppColors.primary),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      icon: const Icon(Icons.contacts_rounded, color: AppColors.primary, size: 18),
-                      label: const Text('Pick from Contacts', style: TextStyle(color: AppColors.primary)),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  if (pickedName != null && pickedMobile != null)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppColors.cardBgAlt,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.primaryBorder.withValues(alpha: 0.4)),
-                      ),
-                      child: Row(
-                        children: [
-                          const CircleAvatar(
-                            radius: 16,
-                            backgroundColor: AppColors.memberAvatarBg,
-                            child: Icon(Icons.person, color: AppColors.textPrimary, size: 16),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(pickedName!,
-                                    style: const TextStyle(color: AppColors.textPrimary, fontSize: 14)),
-                                Text(pickedMobile!, style: AppText.caption),
-                              ],
-                            ),
-                          ),
-                          InkWell(
-                            onTap: () => setDialogState(() {
-                              pickedName = null;
-                              pickedMobile = null;
-                            }),
-                            child: const Icon(Icons.close, color: AppColors.textFaint, size: 18),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    const Text('No contact selected yet.', style: AppText.faintCaption),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-                  onPressed: (isSubmitting || pickedName == null || pickedMobile == null)
-                      ? null
-                      : () async {
-                          setDialogState(() => isSubmitting = true);
-                          await _submitAddMember(pickedName!, pickedMobile!);
-                          if (dialogContext.mounted) Navigator.pop(dialogContext);
-                        },
-                  child: isSubmitting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(color: AppColors.textPrimary, strokeWidth: 2),
-                        )
-                      : const Text('Add', style: TextStyle(color: AppColors.textPrimary)),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Future<void> _submitAddMember(String name, String newMobile) async {
-    try {
-      final myMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
-
-      if (_currentHomeId == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('No home selected. Please select a home first.')),
-          );
-        }
-        return;
-      }
-
-      final response = await ApiClient.post(ApiConfig.memberAddUrl, body: {
-        'homeId': _currentHomeId,
-        'myMobile': myMobile,
-        'newName': name,
-        'newMobile': newMobile,
-      });
-
-      debugPrint('👥 Add member status: ${response.statusCode}');
-      debugPrint('👥 Add member body: ${response.body}');
-
-      if (!mounted) return;
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['message']?.toString() ?? 'Member added successfully ✅')),
-        );
-        _fetchAppliances();
-      } else {
-        final data = jsonDecode(response.body);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['message']?.toString() ?? 'Could not add member.')),
-        );
-      }
-    } catch (e) {
-      debugPrint('❌ Add member error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Network error. Try again.')),
-        );
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------------
-  // DELETE MEMBER
-  // ---------------------------------------------------------------------
-  Future<void> _submitDeleteMember(String mobile, String name) async {
-    if (_currentHomeId == null) return;
-    try {
-      final response = await ApiClient.delete(
-        ApiConfig.memberDeleteUrl(_currentHomeId!),
-        body: {'mobile': mobile},
-      );
-
-      debugPrint('🗑️ Delete member status: ${response.statusCode}');
-
-      if (!mounted) return;
-
-      if (response.statusCode == 200) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$name removed ✅')),
-        );
-        _fetchAppliances();
-      } else {
-        final data = jsonDecode(response.body);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['message']?.toString() ?? 'Could not remove member.')),
-        );
-      }
-    } catch (e) {
-      debugPrint('❌ Delete member error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Network error. Try again.')),
-        );
-      }
-    }
-  }
-
-  Future<void> _confirmDeleteMember(String name, String mobile) async {
-    final ok = await showConfirmActionDialog(
-      context,
-      title: 'Remove member?',
-      content: '$name will lose access to this home.',
-    );
-    if (ok == true) _submitDeleteMember(mobile, name);
-  }
-
-  // ---------------------------------------------------------------------
-  // ADD APPLIANCE — "+" BUTTON POPUP (Scan to Add / Add Manually)
-  // ---------------------------------------------------------------------
-  void _openAddOptionsSheet() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.cardBg,
-      shape: AppDecor.sheetShape,
-      builder: (sheetContext) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Add Appliance', style: AppText.dialogTitle),
-              const SizedBox(height: 4),
-              const Text('How do you want to add it?', style: AppText.faintCaption),
-              const SizedBox(height: 18),
-              _addOptionTile(
-                icon: Icons.qr_code_scanner_rounded,
-                title: 'Scan to Add',
-                subtitle: 'Point your camera at the appliance',
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  widget.onScanTap?.call(
-                    homeId: _currentHomeId,
-                    address: _currentAddress,
-                    pincode: _currentPincode,
-                    knownRooms: _displayRooms.map((e) => e.value).toList(),
-                  );
-                },
-              ),
-              const SizedBox(height: 12),
-              _addOptionTile(
-                icon: Icons.edit_note_rounded,
-                title: 'Add',
-                subtitle: 'Type in the product details yourself',
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _openManualAddDialog();
-                },
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _addOptionTile({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: AppDecor.outlinedCard(radius: 14),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: AppColors.primarySoft,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, color: AppColors.primary, size: 20),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title,
-                      style: const TextStyle(
-                          color: AppColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: AppText.faintCaption),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right_rounded, color: AppColors.textFaint),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // Manual entry form — product / brand / warranty / room, no camera needed.
-    void _openManualAddDialog({String? initialRoom}) {
-    final productController = TextEditingController();
+  void _openManualAddDialog({String? prefillProduct}) {
+    final productController = TextEditingController(text: prefillProduct ?? '');
     final brandController = TextEditingController();
     final warrantyController = TextEditingController();
-    String selectedRoom = initialRoom ?? 'Hall';
-    bool isCustomRoom = false;
     bool isSubmitting = false;
 
     StateSetter? refreshDialog;
@@ -2001,29 +1448,11 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
               title: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      InkWell(
-                        onTap: () => Navigator.pop(dialogContext),
-                        borderRadius: BorderRadius.circular(20),
-                        child: const Padding(
-                          padding: EdgeInsets.only(right: 8),
-                          child: Icon(Icons.arrow_back_rounded, color: AppColors.textSecondary, size: 20),
-                        ),
-                      ),
-                      const Text('Add Appliance', style: AppText.dialogTitle),
-                    ],
-                  ),
+                  const Text(AppStrings.addApplianceTitle, style: AppText.dialogTitle),
                   InkWell(
                     onTap: () {
                       Navigator.pop(dialogContext);
-                      widget.onScanTap?.call(
-                        homeId: _currentHomeId,
-                        address: _currentAddress,
-                        pincode: _currentPincode,
-                        knownRooms: _displayRooms.map((e) => e.value).toList(),
-                      );
+                      _requestScan();
                     },
                     borderRadius: BorderRadius.circular(8),
                     child: Container(
@@ -2032,12 +1461,12 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
                         color: AppColors.primarySoft,
                         borderRadius: BorderRadius.circular(8),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.qr_code_scanner_rounded, color: AppColors.primary, size: 20),
-                          SizedBox(width: 4),
-                          Text('Scan', style: AppText.linkAction),
+                          const SizedBox(width: 4),
+                          const Text(AppStrings.scan, style: AppText.linkAction),
                         ],
                       ),
                     ),
@@ -2051,62 +1480,31 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
                   children: [
                     AppDialogField(
                       controller: productController,
-                      hint: 'Product name (e.g. Refrigerator)',
+                      hint: AppStrings.productNameHintExample,
                     ),
                     const SizedBox(height: 10),
-                    AppDialogField(controller: brandController, hint: 'Brand (optional)'),
+                    AppDialogField(controller: brandController, hint: AppStrings.brandOptionalHint),
                     const SizedBox(height: 10),
-                    AppDialogField(controller: warrantyController, hint: 'Warranty (e.g. 2 Years, optional)'),
-                    const SizedBox(height: 12),
-                    const Text('Room', style: AppText.faintCaption),
-                    const SizedBox(height: 8),
-                    RoomSelectorChips(
-                      rooms: _displayRooms.map((e) => e.value).toSet().union(_suggestedRooms.toSet()),
-                      selectedRoom: selectedRoom,
-                      isCustomRoom: isCustomRoom,
-                      onSelectRoom: (room) => setDialogState(() {
-                        selectedRoom = room;
-                        isCustomRoom = false;
-                      }),
-                      onTapOther: () async {
-                        final name = await showCustomRoomNameDialog(
-                          dialogContext,
-                          initial: isCustomRoom ? selectedRoom : '',
-                        );
-                        if (name != null) {
-                          setDialogState(() {
-                            selectedRoom = name;
-                            isCustomRoom = true;
-                          });
-                        }
-                      },
-                    ),
+                    AppDialogField(
+                        controller: warrantyController, hint: AppStrings.warrantyOptionalHint),
                   ],
                 ),
               ),
               actions: [
                 TextButton(
                   onPressed: isSubmitting ? null : () => Navigator.pop(dialogContext),
-                  child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
+                  child: const Text(AppStrings.cancel, style: AppText.cancelAction),
                 ),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
                   onPressed: (isSubmitting || !productHasText)
                       ? null
                       : () async {
-                          final product = productController.text.trim();
-                          if (product.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Enter the product name.')),
-                            );
-                            return;
-                          }
                           setDialogState(() => isSubmitting = true);
                           final ok = await _submitManualAppliance(
-                            product: product,
+                            product: productController.text.trim(),
                             brand: brandController.text.trim(),
                             warranty: warrantyController.text.trim(),
-                            room: selectedRoom,
                           );
                           if (dialogContext.mounted) Navigator.pop(dialogContext);
                           if (ok) {
@@ -2118,12 +1516,12 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
                           }
                         },
                   child: isSubmitting
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(color: AppColors.textPrimary, strokeWidth: 2),
+                          child: CircularProgressIndicator(color: AppColors.onPrimary, strokeWidth: 2),
                         )
-                      : const Text('Add appliance', style: TextStyle(color: AppColors.textPrimary)),
+                      : Text(AppStrings.addApplianceButton, style: TextStyle(color: AppColors.onPrimary)),
                 ),
               ],
             );
@@ -2137,7 +1535,6 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
     required String product,
     required String brand,
     required String warranty,
-    required String room,
   }) async {
     try {
       String? homeIdToUse = _currentHomeId;
@@ -2155,20 +1552,13 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
           }
         }
         if (homeIdToUse == null) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Could not set up your home. Try again.')),
-            );
-          }
+          _snack(AppStrings.couldNotSetupHome);
           return false;
         }
         await SessionManager.updateHomeId(homeIdToUse);
       }
 
-      final request = http.MultipartRequest(
-        'POST',
-        Uri.parse(ApiConfig.productSubmitUrl),
-      );
+      final request = http.MultipartRequest('POST', Uri.parse(ApiConfig.productSubmitUrl));
       request.headers.addAll(await ApiClient.authHeaders());
 
       request.fields['homeId'] = homeIdToUse;
@@ -2178,549 +1568,970 @@ if (newName.isNotEmpty) setState(() => _nameOverride = newName);
       request.fields['mobile'] = ApiConfig.stripCountryCode(widget.mobileNumber);
       request.fields['pincode'] = _currentPincode;
       request.fields['warranty'] = warranty.isNotEmpty ? warranty : 'N/A';
-      request.fields['roomName'] = room;
+      request.fields['roomName'] = _defaultRoomName;
       request.fields['name'] = _displayName;
 
       final streamed = await request.send();
       final response = await http.Response.fromStream(streamed);
-
       debugPrint('📦 Manual submit status: ${response.statusCode}');
 
       if (!mounted) return false;
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$product added ✅')),
-        );
+        _snack(AppStrings.applianceAdded(product));
         return true;
-      } else {
-        final data = jsonDecode(response.body);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(data['message']?.toString() ?? 'Could not add appliance. Try again.')));
-        return false;
       }
+      final data = jsonDecode(response.body);
+      _snack(data['message']?.toString() ?? AppStrings.couldNotAddAppliance);
+      return false;
     } catch (e) {
       debugPrint('❌ Manual submit error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Network error. Try again.')));
-      }
+      _snack(AppStrings.networkError);
       return false;
     }
   }
 
-  // ---------------------------------------------------------------------
-  // REFER A FRIEND
-  // ---------------------------------------------------------------------
-  void _openReferFriendSheet(BuildContext context) {
-    const referralMessage =
-        "Hey! I've been using ZHINI to track all my home appliances, warranties, and find repair services in one place. Try it out 👉 https://play.google.com/store/apps/details?id=com.zhini.mobile";
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AppColors.cardBg,
-        shape: AppDecor.dialogShape,
-        title: const Text('Refer a Friend', style: AppText.dialogTitle),
-        content: const Text(
-          "Share ZHINI with friends and family — they'll be able to track their own home's appliances too.",
-          style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close', style: TextStyle(color: AppColors.textMuted)),
-          ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-            onPressed: () {
-              Clipboard.setData(const ClipboardData(text: referralMessage));
-              Navigator.pop(dialogContext);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Referral message copied — paste it anywhere ✅')),
-              );
-            },
-            icon: const Icon(Icons.copy_rounded, size: 16, color: AppColors.textPrimary),
-            label: const Text('Copy Link', style: TextStyle(color: AppColors.textPrimary)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------
-  // MY HOMES (list + edit) — shown inside the profile sheet
-  // ---------------------------------------------------------------------
-  Widget _buildMyHomesSection() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('MY HOMES',
-            style: TextStyle(
-                color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.1)),
-        const SizedBox(height: 10),
-        ..._homes.asMap().entries.map((entry) {
-          final index = entry.key;
-          final home = entry.value;
-          final address = home['address']?.toString() ?? '';
-          final pincode = home['pincode']?.toString() ?? '';
-          final isSelected = index == _selectedHomeIndex;
-
-          return Container(
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: AppColors.cardBgAlt,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: isSelected ? AppColors.primary.withValues(alpha: 0.6) : AppColors.borderSubtle,
-              ),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: isSelected ? AppColors.primary : AppColors.warning,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        address.isNotEmpty ? address.split(',').first : 'Home ${index + 1}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        isSelected
-                            ? 'Currently viewing${pincode.isNotEmpty ? ' · Pincode $pincode' : ''}'
-                            : (pincode.isNotEmpty ? 'Pincode $pincode' : 'AMC · Active'),
-                        style: isSelected
-                            ? const TextStyle(color: AppColors.primary, fontSize: 11, fontWeight: FontWeight.w600)
-                            : AppText.faintCaption,
-                      ),
-                    ],
-                  ),
-                ),
-                InkWell(
-                  onTap: () {
-                    Navigator.pop(context);
-                    _openEditAddressDialog(index, home);
-                  },
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.primarySoft,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(Icons.edit_rounded, size: 15, color: AppColors.primary),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }),
-        const SizedBox(height: 4),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: () {
-              Navigator.pop(context);
-              _openAddHomeDialog();
-            },
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              side: const BorderSide(color: AppColors.borderMuted),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            icon: const Icon(Icons.add_home_rounded, color: AppColors.textSecondary, size: 16),
-            label: const Text('Add another home', style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------------
-  // PROFILE SHEET
-  // ---------------------------------------------------------------------
-  void _showProfileSheet(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.cardBg,
-      isScrollControlled: true,
-      shape: AppDecor.sheetShape,
-      builder: (sheetContext) {
-        final myPlain = ApiConfig.stripCountryCode(widget.mobileNumber);
-
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Profile',
-                        style: TextStyle(
-                            color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w600)),
-                    InkWell(
-                      onTap: () => Navigator.pop(sheetContext),
-                      borderRadius: BorderRadius.circular(20),
-                      child: const Padding(
-                        padding: EdgeInsets.all(4),
-                        child: Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 20),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 24,
-                      backgroundColor: AppColors.primary,
-                      child: Text(
-                        _displayName.isNotEmpty ? _displayName[0].toUpperCase() : 'G',
-                        style: const TextStyle(fontSize: 20, color: AppColors.textPrimary, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _displayName.isNotEmpty ? _displayName : 'Guest',
-                            style: const TextStyle(color: AppColors.textPrimary, fontSize: 16.5, fontWeight: FontWeight.w600),
-                          ),
-                          Text(
-                            widget.mobileNumber,
-                            style: const TextStyle(color: AppColors.textSecondary, fontSize: 14.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                const Divider(color: AppColors.borderSubtle, thickness: 0.8),
-                const SizedBox(height: 12),
-                const Text('HOUSEHOLD',
-                    style: TextStyle(
-                        color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.1)),
-                const SizedBox(height: 10),
-                ..._currentMembers.map((m) {
-                  final name = m['name']?.toString() ?? 'Member';
-                  final mobile = m['mobile']?.toString() ?? '';
-                  final isMe = mobile == myPlain;
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 5),
-                    child: Row(
-                      children: [
-                        const CircleAvatar(
-                            radius: 16,
-                            backgroundColor: AppColors.memberAvatarBg,
-                            child: Icon(Icons.person, color: AppColors.textPrimary, size: 16)),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(isMe ? '$name (You)' : name,
-                                  style: const TextStyle(color: AppColors.textPrimary, fontSize: 14)),
-                              Text(isMe ? 'Owner' : 'Member', style: AppText.caption),
-                            ],
-                          ),
-                        ),
-                        Text(mobile, style: AppText.caption),
-                        if (!isMe) ...[
-                          const SizedBox(width: 8),
-                          InkWell(
-                            onTap: () => _confirmDeleteMember(name, mobile),
-                            borderRadius: BorderRadius.circular(8),
-                            child: const Padding(
-                              padding: EdgeInsets.all(4),
-                              child: Icon(Icons.delete_outline, color: AppColors.danger, size: 18),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  );
-                }),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(sheetContext);
-                      _openAddMemberDialog();
-                    },
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      side: const BorderSide(color: AppColors.primary),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    icon: const Icon(Icons.person_add, color: AppColors.primary, size: 18),
-                    label: const Text('Add Member', style: TextStyle(color: AppColors.primary, fontSize: 14)),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                const Divider(color: AppColors.borderSubtle),
-                const SizedBox(height: 12),
-                _buildMyHomesSection(),
-                const SizedBox(height: 16),
-                const Divider(color: AppColors.borderSubtle),
-                const SizedBox(height: 12),
-                const Text('ACCOUNT',
-                    style: TextStyle(
-                        color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.1)),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(sheetContext);
-                      _openReferFriendSheet(context);
-                    },
-                    style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 11),
-                        side: const BorderSide(color: AppColors.textFaint),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
-                    icon: const Icon(Icons.share_rounded, color: AppColors.textSecondary, size: 18),
-                    label: const Text('Refer a Friend', style: TextStyle(color: AppColors.textSecondary, fontSize: 14)),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(sheetContext);
-                      _handleLogout(context);
-                    },
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      side: const BorderSide(color: AppColors.danger, width: 1.2),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    icon: const Icon(Icons.logout, color: AppColors.danger, size: 18),
-                    label: const Text('Log out',
-                        style: TextStyle(color: AppColors.danger, fontSize: 14.5, fontWeight: FontWeight.w600)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _handleLogout(BuildContext context) async {
-    final confirm = await showConfirmActionDialog(
-      context,
-      title: 'Log out?',
-      content: "You'll need to verify your mobile number when you sign in again.",
-      confirmLabel: 'Log out',
-    );
-
-    if (confirm != true) return;
-
-    ApiClient.reset();
-    await FirebaseAuth.instance.signOut();
-    await SessionManager.clearSession();
-    await Hive.box<HomeModel>('homes').clear();
-
-    if (!context.mounted) return;
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-      (route) => false,
-    );
-  }
-
-  // ---------------------------------------------------------------------
+  // =====================================================================
   // BUILD
-  // ---------------------------------------------------------------------
+  // =====================================================================
   @override
   Widget build(BuildContext context) {
-    final stats = _loading ? null : _computeStats();
-    final alerts = _loading ? <Map<String, String>>[] : _computeAlerts();
-    // No registered home yet (skip-flow) — rooms/stats grid don't apply.
     final hasHome = !_loading && _hasRegisteredHome;
-        if (!_loading) {
+
+    if (!_loading) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         widget.onHomeStatusChanged?.call(hasHome);
         _notifySelectedHome();
       });
     }
 
-    return SafeArea(
-      child: Stack(
-        children: [
-          // ================= EVERYTHING SCROLLS TOGETHER =================
-          Positioned.fill(
+    return ValueListenableBuilder<bool>(
+      valueListenable: ThemeController.notifier,
+      builder: (context, _, __) {
+        return Scaffold(
+          backgroundColor: AppColors.lightBg,
+          body: SafeArea(
+            top: false,
             child: _loading
-                ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
-                : RefreshIndicator(
-                    color: AppColors.primary,
-                    backgroundColor: AppColors.cardBg,
-                    onRefresh: () => _currentHomeId != null
-                        ? _fetchAppliances(homeId: _currentHomeId)
-                        : _fetchAppliances(),
-                    child: SingleChildScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 90),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _buildTopBar(context, stats, alerts, hasHome),
-                          const SizedBox(height: 18),
-                          if (_error != null)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              child: Text(_error!, style: AppText.caption),
-                            )
-                          else if (!hasHome) ...[
-                            // ================= NO HOME YET =================
-                            _buildRegisterHomeCard(),
-                            _buildDefaultHomePreview(),
-                            const SizedBox(height: 28),
-                            _buildServicesNearYou(),
-                          ] else ...[
-                            // ================= HAS HOME =================
-                            _buildBuildingsHeader(),
-                            const SizedBox(height: 12),
-                            _buildHomeSwitcher(),
-                            const SizedBox(height: 16),
-                            _buildOverviewCard(stats!),
-                            if (alerts.isNotEmpty) ...[
-                              const SizedBox(height: 20),
-                              _sectionHeader('ACTIVE ALERTS'),
-                              const SizedBox(height: 12),
-                              ...alerts.map(_buildAlertCard),
+                ? Center(child: CircularProgressIndicator(color: AppColors.lightPrimary))
+                : Stack(
+                    children: [
+                      // No stretch / bounce: content never moves while pulling.
+                      ScrollConfiguration(
+                        behavior: const _NoStretchScrollBehavior(),
+                        child: RefreshIndicator(
+                          color: AppColors.lightPrimary,
+                          edgeOffset: MediaQuery.of(context).padding.top,
+                          onRefresh: _silentRefresh,
+                          child: CustomScrollView(
+                            physics: const AlwaysScrollableScrollPhysics(
+                                parent: ClampingScrollPhysics()),
+                            slivers: [
+                              SliverToBoxAdapter(child: _buildHeader()),
+                              SliverPadding(
+                                padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+                                sliver: SliverList(
+                                  delegate: SliverChildListDelegate([
+                                    // Latest 2 service tickets (under the banner)
+                                    if (_latestTickets.isNotEmpty) ...[
+                                      _buildLatestTickets(),
+                                      const SizedBox(height: 24),
+                                    ],
+                                    if (_error != null)
+                                      Padding(
+                                        padding: const EdgeInsets.only(bottom: 16),
+                                        child: Text(_error!,
+                                            style: TextStyle(color: AppColors.danger)),
+                                      )
+                                    else if (!hasHome) ...[
+                                      _buildRegisterHomeCard(),
+                                      _buildDefaultHomePreview(),
+                                      const SizedBox(height: 24),
+                                      _buildAppliancesGadgets(),
+                                      const SizedBox(height: 24),
+                                      _buildServicesNearYou(),
+                                    ] else ...[
+                                      // Devices are INSIDE the active home card.
+                                      _buildActiveHomeCard(),
+                                      const SizedBox(height: 24),
+                                      _buildAppliancesGadgets(),
+                                      const SizedBox(height: 24),
+                                      _buildServicesNearYou(),
+                                    ],
+                                  ]),
+                                ),
+                              ),
                             ],
-                            const SizedBox(height: 22),
-                            _buildServicesNearYou(),
-                          ],
-                        ],
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
           ),
-
-          // ================= FLOATING "+" BUTTON =================
-          if (!_loading)
-            Positioned(
-              right: 20,
-              bottom: 16,
-              child: _buildAddButton(),
-            ),
-        ],
-      ),
+        );
+      },
     );
   }
 
-  // Round "+" button (floats bottom-right) -> Scan / Add manually sheet.
-  Widget _buildAddButton() {
-    return InkWell(
-      onTap: _openAddOptionsSheet,
-      borderRadius: BorderRadius.circular(28),
-      child: Container(
-        width: 52,
-        height: 52,
-        decoration: BoxDecoration(
-          color: AppColors.primary,
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(color: Colors.black.withValues(alpha: 0.25), blurRadius: 10, offset: const Offset(0, 4)),
-          ],
-        ),
-        child: const Icon(Icons.add_rounded, color: Colors.white, size: 26),
-      ),
-    );
-  }
+  Widget _buildHeader() {
+    final hasName = _displayName.isNotEmpty && _displayName.toLowerCase() != 'guest';
+    final current = _currentHome;
+    final registeredCount = _homes.where((h) => !_isDefaultHome(h)).length;
+    final title = current == null ? AppStrings.select : _homeLabel(current, _selectedHomeIndex);
+    final address = current?['address']?.toString().trim() ?? '';
+    final parts = address.split(',');
+    final shortAddress = parts.length > 1 ? parts.skip(1).join(',').trim() : address;
+    final topPad = MediaQuery.of(context).padding.top;
 
-  // Shown instead of the rooms/stats sections when the user has no
-  // registered home yet (skip-flow).
-  Widget _buildRegisterHomeCard() {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: AppColors.cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.primaryBorder.withValues(alpha: 0.5)),
-      ),
+      color: AppColors.lightBg, // page background maari plain
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // ── Top bar: logo | home switcher | profile ──
           Container(
-            padding: const EdgeInsets.all(10),
+            width: double.infinity,
+            padding: EdgeInsets.fromLTRB(16, topPad + 8, 16, 8),
             decoration: BoxDecoration(
-              color: AppColors.primarySoft,
-              borderRadius: BorderRadius.circular(12),
+              color: AppColors.cardBg,
+              boxShadow: const [
+                BoxShadow(color: Color(0x0F000000), blurRadius: 10, offset: Offset(0, 3)),
+              ],
             ),
-            child: const Icon(Icons.add_home_rounded, color: AppColors.primary, size: 22),
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            'Set up your home',
-            style: TextStyle(color: AppColors.textPrimary, fontSize: 17, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Add your address to start tracking appliances, warranties, and get matched with nearby services.',
-            style: TextStyle(color: AppColors.textMuted, fontSize: 13, height: 1.4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                _buildBrandLogo(),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: (_hasRegisteredHome && current != null)
+                      ? _buildHomeSwitcher(
+                          registeredCount,
+                          trigger: Row(
+                            children: [
+                              Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  color: AppColors.lightPrimary.withValues(alpha: 0.10),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(Icons.home_outlined,
+                                    size: 16, color: AppColors.lightPrimary),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppType.headerTitle
+                                                  .copyWith(color: AppColors.lightTextDark)),
+                                        ),
+                                        Icon(Icons.keyboard_arrow_down_rounded,
+    size: 22, color: AppColors.lightPrimary),
+                                      ],
+                                    ),
+                                    Text(shortAddress,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppText.lightCaption),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                const SizedBox(width: 8),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onProfileTap,
+                  child: SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Positioned.fill(
+                          child: Container(
+                            margin: const EdgeInsets.only(top: 2, right: 2),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: AppColors.lightPrimary.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(13),
+                              border: Border.all(
+                                color: AppColors.lightPrimary.withValues(alpha: 0.25),
+                                width: 1.2,
+                              ),
+                            ),
+                            child: Text(
+                              hasName ? _displayName[0].toUpperCase() : 'P',
+                              style: TextStyle(
+                                color: AppColors.lightPrimary,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ),
+                        ),
+                        // green online dot (top-right)
+                        Positioned(
+                          right: 0,
+                          top: 0,
+                          child: Container(
+                            width: 12,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF22C55E),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: AppColors.cardBg, width: 2),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: _openAddHomeDialog,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                padding: const EdgeInsets.symmetric(vertical: 13),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              icon: const Icon(Icons.home_rounded, size: 18, color: Colors.white),
-              label: const Text(
-                'Register',
-                style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
-              ),
-            ),
+
+          // ── Banner carousel (unchanged) ──
+          ValueListenableBuilder<List<String>>(
+            valueListenable: BannerLoader.banners,
+            builder: (context, images, _) {
+              if (_bannerIndex >= images.length) _bannerIndex = 0;
+              return Column(
+                children: [
+                  AspectRatio(
+                    aspectRatio: 3 / 1.05,
+                    child: PageView.builder(
+                      controller: _bannerController,
+                      itemCount: images.length,
+                      onPageChanged: (i) {
+                        setState(() => _bannerIndex = i);
+                        _startBannerTimer();
+                      },
+                      itemBuilder: (context, i) {
+                        final src = images[i];
+                        final placeholder = Container(color: AppColors.lightSurface);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(18),
+                            child: src.startsWith('http')
+                                ? Image.network(src,
+                                    fit: BoxFit.cover,
+                                    loadingBuilder: (_, child, p) => p == null ? child : placeholder,
+                                    errorBuilder: (_, __, ___) => placeholder)
+                                : Image.asset(src,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => placeholder),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (int i = 0; i < images.length; i++)
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 250),
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          width: i == _bannerIndex ? 18 : 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: i == _bannerIndex
+                                ? AppColors.lightPrimary
+                                : AppColors.textPrimary.withValues(alpha: 0.7),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              );
+            },
           ),
+          const SizedBox(height: 16),
         ],
       ),
     );
   }
 
-  // Shown below the Register card when a "Default" home already has
-  // scanned devices.
+  // Theme-aware brand logo (replaces the "ZHINI" text)
+  // Same logo as the login screen
+  Widget _buildBrandLogo() {
+    return const ZhiniLogo(size: 40);
+  }
+
+  // ── ACTIVE HOME card: home name, members avatars, devices, Switch dropdown ──
+  Widget _buildActiveHomeCard() {
+    final current = _currentHome;
+    final deviceCount = _allDevices.length;
+    final myPlain = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final members = (current?['members'] as List?)
+            ?.map((e) => Map<String, dynamic>.from(e as Map))
+            .toList() ??
+        <Map<String, dynamic>>[];
+
+    const avatarColors = [
+      Color(0xFF2563EB),
+      Color(0xFF7C6FE8),
+      Color(0xFF38A3D8),
+      Color(0xFF16A34A),
+      Color(0xFFD97706),
+    ];
+    const double size = 24;
+    const double overlap = 16;
+
+    String initialOf(Map<String, dynamic> m) {
+      if (m['mobile']?.toString() == myPlain) return 'Y';
+      final n = (m['name']?.toString() ?? '').trim();
+      return n.isEmpty ? 'M' : n[0].toUpperCase();
+    }
+
+    // Max 2 avatars, anything more is shown as "+N".
+    Widget avatars() {
+      const maxShown = 2;
+      final extra = members.length - maxShown;
+      final shown = members.take(maxShown).toList();
+      final slots = shown.length + (extra > 0 ? 1 : 0);
+
+      Widget bubble({required Color color, required Widget child, required int index}) {
+        return Positioned(
+          left: index * overlap,
+          child: Container(
+            width: size,
+            height: size,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: Border.all(color: AppColors.cardBg, width: 1.5),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: FittedBox(fit: BoxFit.scaleDown, child: child),
+            ),
+          ),
+        );
+      }
+
+      return SizedBox(
+        height: size,
+        width: slots == 0 ? 0 : overlap * (slots - 1) + size,
+        child: Stack(
+          children: [
+            for (int i = 0; i < shown.length; i++)
+              bubble(
+                index: i,
+                color: avatarColors[i % avatarColors.length],
+                child: Text(
+                  initialOf(shown[i]),
+                  style: const TextStyle(
+                      color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                ),
+              ),
+            if (extra > 0)
+              bubble(
+                index: shown.length,
+                color: AppColors.lightTextMuted,
+                child: Text(
+                  '+$extra',
+                  style: const TextStyle(
+                      color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: AppDecor.lightCard(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // ── Members (avatars next to the count) ──
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text('Members',
+                            style: AppType.headerTitle.copyWith(color: AppColors.lightTextDark)),
+                        if (members.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: avatars(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: widget.onProfileTap,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text('Manage', style: AppText.lightLink),
+              ),
+            ],
+          ),
+
+          // ── Devices (same layer, inside the Active Home card) ──
+          Divider(height: 24, color: AppColors.lightBorder),
+          Row(
+            children: [
+              Expanded(
+                child: Text.rich(TextSpan(children: [
+                  TextSpan(
+                      text: 'Devices ',
+                      style: AppType.headerTitle.copyWith(color: AppColors.lightTextDark)),
+                  TextSpan(
+                      text: '($deviceCount)',
+                      style: AppType.body.copyWith(color: AppColors.lightTextMuted)),
+                ])),
+              ),
+              if (deviceCount > _maxDevicesOnHome)
+                TextButton(
+                  onPressed: () => _openDevicesTabWith('All'),
+                  child: Text('See All', style: AppText.lightLink),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _buildDevicesList(),
+        ],
+      ),
+    );
+  }
+
+  // "Switch (3) ▾" dropdown
+  Widget _buildHomeSwitcher(int count, {Widget? trigger}) {
+    return PopupMenuButton<int>(
+      offset: const Offset(0, 40),
+      color: AppColors.cardBg,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      onSelected: (value) {
+        if (value == -2) {
+          _openEditHomeDialog();
+          return;
+        }
+        if (value == -1) {
+          _openAddHomeDialog();
+          return;
+        }
+        if (value == _selectedHomeIndex) return;
+        setState(() {
+          _selectedHomeIndex = value;
+          _selectedHomeId = _homes[value]['id']?.toString();
+          _latestTickets = [];
+          _loadCachedCounts();
+        });
+        _notifySelectedHome();
+        _prefetchServiceCounts();
+        _prefetchAllApplianceProviders();
+        _fetchLatestTickets();
+      },
+      itemBuilder: (context) => [
+        for (int i = 0; i < _homes.length; i++)
+          if (!_isDefaultHome(_homes[i]))
+            PopupMenuItem<int>(
+              value: i,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 240),
+                child: Row(
+                  children: [
+                    Icon(
+                      i == _selectedHomeIndex
+                          ? Icons.check_circle_rounded
+                          : Icons.apartment_rounded,
+                      size: 18,
+                      color: i == _selectedHomeIndex
+                          ? AppColors.lightPrimary
+                          : AppColors.lightTextMuted,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(_homeLabel(_homes[i], i),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.lightCardTitle),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        const PopupMenuDivider(),
+        PopupMenuItem<int>(
+          value: -2,
+          child: Row(
+            children: [
+              Icon(Icons.edit_outlined, size: 18, color: AppColors.lightPrimary),
+              const SizedBox(width: 10),
+              const Text('Edit home', style: AppText.lightLink),
+            ],
+          ),
+        ),
+        PopupMenuItem<int>(
+          value: -1,
+          child: Row(
+            children: [
+              Icon(Icons.add_circle_outline_rounded, size: 18, color: AppColors.lightPrimary),
+              const SizedBox(width: 10),
+              const Text(AppStrings.addNewBuilding, style: AppText.lightLink),
+            ],
+          ),
+        ),
+      ],
+      child: trigger ??
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(count > 1 ? 'Switch ($count)' : 'Switch',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                      color: AppColors.lightPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14)),
+              const SizedBox(width: 2),
+              Icon(Icons.keyboard_arrow_down_rounded,
+                  size: 20, color: AppColors.lightPrimary),
+            ],
+          ),
+    );
+  }
+
+  // ── Devices list (each device = its own card) ──
+  Widget _buildDevicesList() {
+    final devices = _allDeviceEntries;
+
+    if (devices.isEmpty) return const SizedBox.shrink();
+
+    final shown = devices.take(_maxDevicesOnHome).toList();
+    final isDark = ThemeController.isDark;
+
+    return Column(
+      children: [
+        for (int i = 0; i < shown.length; i++)
+          Container(
+            margin: EdgeInsets.only(bottom: i == shown.length - 1 ? 0 : 12),
+            decoration: BoxDecoration(
+              color: isDark ? AppColors.cardBgAlt : Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: isDark
+                  ? null
+                  : const [
+                      BoxShadow(
+                        color: Color(0x14000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+            ),
+            child: _deviceRow(shown[i]),
+          ),
+      ],
+    );
+  }
+
+  Widget _deviceRow(DeviceEntry e) {
+    final product = e.raw['product']?.toString() ?? AppStrings.appliance;
+    final brand = e.brand;
+    final hasBrand =
+        brand.isNotEmpty && brand.toLowerCase() != 'unknown' && brand.toUpperCase() != 'N/A';
+    final imageUrl = e.imageUrl;
+    final fallback = Icon(_iconForAppliance(product), size: 22, color: AppColors.lightPrimary);
+
+    return InkWell(
+      onTap: () => _openDeviceDetails(e),
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: AppDecor.lightIconBox(radius: 12),
+              clipBehavior: Clip.antiAlias,
+              child: (imageUrl != null && imageUrl.isNotEmpty)
+                  ? Image.network(imageUrl, fit: BoxFit.cover, errorBuilder: (_, __, ___) => fallback)
+                  : fallback,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(product,
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.lightCardTitle),
+                  const SizedBox(height: 4),
+                  Text(hasBrand ? brand : AppStrings.brandNotAdded,
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.lightCaption),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            DeviceWarrantyIndicator(e),
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right_rounded, color: AppColors.lightChevron, size: 24),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Appliance & Gadget Services (first cards; See All -> Devices tab) ──
+  Widget _buildAppliancesGadgets() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Appliance & Gadget Services', style: AppText.lightSectionTitle),
+                  const SizedBox(height: 4),
+                  Text('Doorstep diagnosis & expert repair', style: AppText.lightCaption),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: () => widget.onOpenServices?.call(),
+              child: Text('See All', style: AppText.lightLink),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        ValueListenableBuilder<List<Map<String, dynamic>>>(
+          valueListenable: ApplianceServicesLoader.groups,
+          builder: (context, all, _) {
+            if (all.isEmpty) return const SizedBox.shrink();
+            final shown = all
+                .where((g) => g['show_on_home'] != false)
+                .take(ApplianceServicesLoader.homeGroupCount)
+                .toList();
+            return ServiceGroupGrid(
+              groups: shown,
+              light: !ThemeController.isDark,
+              compact: true,
+              onTap: _openServiceGroup,
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  // Tap on a card -> list of ALL services in that group
+  void _openServiceGroup(Map<String, dynamic> g) {
+    showServiceGroupSheet(
+      context,
+      group: g,
+      onSelect: _openApplianceService,
+      onScan: _requestScan,
+    );
+  }
+
+  // Tap on an appliance -> directly show nearby service providers.
+  void _openApplianceService(String name) {
+    final entry = DeviceEntry(
+      homeId: _currentHomeId,
+      homeAddress: _currentAddress,
+      pincode: _currentPincode,
+      roomKey: _defaultRoomName.toLowerCase(),
+      roomName: _defaultRoomName,
+      raw: {'product': name, 'brand': ''},
+      latitude: _searchLat,
+      longitude: _searchLng,
+    );
+    showDeviceServiceSheet(
+      context,
+      entry,
+      mobileNumber: widget.mobileNumber,
+      name: _displayName,
+    );
+  }
+
+  // ── Services near you ──
+  Widget _buildServicesNearYou() {
+    final categories = HomeServices.categories;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionHeader(AppStrings.servicesNearYou),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const gap = 12.0;
+            const visible = 3.5; // 3 full cards + half of the 4th (scroll hint)
+            final cardWidth = (constraints.maxWidth - gap * 3) / visible;
+
+            return SizedBox(
+              height: 120,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: categories.length,
+                separatorBuilder: (_, __) => const SizedBox(width: gap),
+                itemBuilder: (context, i) {
+                  final cat = categories[i];
+                  final color = cat['color'] as Color;
+                  final count = _serviceCounts[cat['type'] as String];
+                  return LightCard(
+                    width: cardWidth,
+                    onTap: () => HomeServices.openSheet(
+                      context,
+                      cat,
+                      _currentPincode,
+                      latitude: _searchLat,
+                      longitude: _searchLng,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(cat['icon'] as IconData, color: color, size: 24),
+                        ),
+                        const Spacer(),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            cat['label'] as String,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: AppText.lightCardTitle,
+                          ),
+                        ),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            count == null ? '...' : AppStrings.nearbyCount(count),
+                            maxLines: 1,
+                            softWrap: false,
+                            style: AppText.lightSuccessCaption,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  // ── "Set Up Your Home" pill button (follows app theme) ──
+  Widget _buildSetUpHomeButton() {
+    final isDark = ThemeController.isDark;
+    final Color fill = isDark ? const Color(0xFF0F2038) : Colors.white;
+    final Color fg = isDark ? Colors.white : const Color(0xFF0F1C3F);
+
+    final Color accent = AppColors.primary;
+    final Color onAccent = AppColors.onPrimary;
+
+    return GestureDetector(
+      onTap: _openAddHomeDialog,
+      child: Container(
+        height: 56,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: fill,
+          borderRadius: BorderRadius.circular(40),
+          border: Border.all(color: accent, width: 1.8),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: accent,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Center(
+                child: HouseGearIcon(
+                  color: onAccent,
+                  bg: accent, // gear gap = box colour
+                  size: 28,
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Text(
+              'Set Up Your Home',
+              style: TextStyle(
+                color: fg,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.2,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Icon(Icons.arrow_forward_rounded, color: accent, size: 22),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Shown when user has no registered home (new user / skip-flow) ──
+  Widget _buildRegisterHomeCard() {
+    return Column(
+      children: [
+        // ── Add Your Devices card ──
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: AppColors.cardBg,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: AppColors.primary, width: 1.2),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Icon box (device + plus badge)
+              SizedBox(
+                width: 62,
+                height: 62,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        color: AppColors.primary,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Center(
+                        child: DevicesIcon(
+                          color: AppColors.onPrimary,
+                          bg: AppColors.primary,
+                          size: 34,
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: AppColors.primary,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: AppColors.cardBg, width: 2),
+                        ),
+                        child: Icon(Icons.add, color: AppColors.onPrimary, size: 14),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Add Your Devices',
+                style: AppType.sectionTitle.copyWith(color: AppColors.textPrimary),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Register your appliances to manage device details, track warranty information, and request services easily.',
+                style: AppType.body.copyWith(color: AppColors.textSecondary),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: ElevatedButton.icon(
+                  onPressed: _requestScan, // 👉 Scan tab
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  icon: Icon(Icons.add_rounded, color: AppColors.onPrimary, size: 26),
+                  label: Text(
+                    'Add Devices',
+                    style: TextStyle(
+                      color: AppColors.onPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _buildSetUpHomeButton(),
+      ],
+    );
+  }
+
+  // ── Shown below the Register card when a "Default" home has scanned devices ──
   Widget _buildDefaultHomePreview() {
     final defaultHome = _defaultHome;
     if (defaultHome == null) return const SizedBox.shrink();
 
     final rooms = (defaultHome['rooms'] as Map<String, List<Map<String, dynamic>>>?) ?? {};
-    final allDevices = <MapEntry<String, Map<String, dynamic>>>[];
-rooms.forEach((roomKey, items) {
-  for (final it in items) {
-    allDevices.add(MapEntry(roomKey, it));
-  }
-});
+    final allDevices = rooms.values.expand((l) => l).toList();
 
     if (allDevices.isEmpty) return const SizedBox.shrink();
 
@@ -2728,1794 +2539,218 @@ rooms.forEach((roomKey, items) {
       width: double.infinity,
       margin: const EdgeInsets.only(top: 16),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.borderSubtle),
-      ),
+      decoration: AppDecor.flatCard(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.inventory_2_outlined, size: 16, color: AppColors.textMuted),
+              Icon(Icons.inventory_2_outlined, size: 16, color: AppColors.textMuted),
               const SizedBox(width: 8),
               Text(
-                'Default devices (${allDevices.length})',
-                style: const TextStyle(
+                AppStrings.defaultDevices(allDevices.length),
+                style: TextStyle(
                     color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
               ),
             ],
           ),
           const SizedBox(height: 4),
-          const Text(
-            "These will move into your home once you register.",
-            style: AppText.faintCaption,
-          ),
+          const Text(AppStrings.defaultDevicesNote, style: AppText.faintCaption),
           const SizedBox(height: 12),
-          ...allDevices.take(5).map((entry) {
-  final roomKey = entry.key;
-  final item = entry.value;
-  final product = item['product']?.toString() ?? 'Appliance';
-  final brand = item['brand']?.toString() ?? '';
-  final label = brand.isNotEmpty && brand.toUpperCase() != 'N/A' ? '$brand $product' : product;
-  final imageUrl = item['imageUrl']?.toString();
-  return InkWell(
-    onTap: () => _openDefaultRoomDetail(roomKey),   // 👈 clickable now
-    borderRadius: BorderRadius.circular(8),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        children: [
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              color: AppColors.borderSubtle,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: (imageUrl != null && imageUrl.isNotEmpty)
-                ? Image.network(
-                    imageUrl,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) =>
-                        Icon(_iconForAppliance(product), size: 14, color: AppColors.textFaint),
-                  )
-                : Icon(_iconForAppliance(product), size: 14, color: AppColors.textFaint),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
-            ),
-          ),
-          const Icon(Icons.chevron_right_rounded, color: AppColors.textFaint, size: 18),
-        ],
-      ),
-    ),
-  );
-}),
-          if (allDevices.length > 5)
-  InkWell(
-    onTap: () => _openDefaultRoomDetail(allDevices.first.key),
-    child: Padding(
-      padding: const EdgeInsets.only(top: 4),
-      child: Text(
-        '+${allDevices.length - 5} more',
-        style: const TextStyle(color: AppColors.primary, fontSize: 12, fontWeight: FontWeight.w600),
-      ),
-    ),
-  ),
-        ],
-      ),
-    );
-  }
+          ...allDevices.take(5).map((item) {
+            final product = item['product']?.toString() ?? AppStrings.appliance;
+            final brand = item['brand']?.toString() ?? '';
+            final label =
+                brand.isNotEmpty && brand.toUpperCase() != 'N/A' ? '$brand $product' : product;
+            final imageUrl = item['imageUrl']?.toString();
+            final fallback = Icon(_iconForAppliance(product), size: 14, color: AppColors.textFaint);
 
-  // Opens the room detail screen for a room that lives in the "Default" home.
-// (_openRoomDetail uses the *selected* home, which isn't the Default home
-// in the skip-flow, so we pass the Default home's data explicitly.)
-void _openDefaultRoomDetail(String roomKey) {
-  final dh = _defaultHome;
-  if (dh == null) return;
-  final rooms = (dh['rooms'] as Map<String, List<Map<String, dynamic>>>?) ?? {};
-  final displayName =
-      roomKey.isNotEmpty ? '${roomKey[0].toUpperCase()}${roomKey.substring(1)}' : roomKey;
-
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (_) => _RoomDetailScreen(
-        roomKey: roomKey,
-        roomName: displayName,
-        items: rooms[roomKey] ?? [],
-        iconForAppliance: _iconForAppliance,
-        mobileNumber: widget.mobileNumber,
-        address: dh['address']?.toString() ?? widget.address,
-        pincode: dh['pincode']?.toString() ?? widget.pincode,
-        name: _displayName,
-        homeId: dh['id']?.toString(),
-      ),
-    ),
-  ).then((_) => _fetchAppliances());
-}
-
-  // Section divider/header, e.g. "── ACTIVE ALERTS ──"
-  Widget _sectionHeader(String title) {
-    return Row(
-      children: [
-        Expanded(child: Divider(color: AppColors.primary.withValues(alpha: 0.3), thickness: 1)),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Text(title, style: AppText.sectionHeader),
-        ),
-        Expanded(child: Divider(color: AppColors.primary.withValues(alpha: 0.3), thickness: 1)),
-      ],
-    );
-  }
-
-  // Top bar — greeting + subtitle + initials avatar.
-  Widget _buildTopBar(BuildContext context, Map<String, int>? stats, List<Map<String, String>> alerts, bool hasHome) {
-    final trimmedName = _displayName.trim();
-final hasName = trimmedName.isNotEmpty && trimmedName.toLowerCase() != 'guest';
-
-    final initials = hasName
-        ? trimmedName.split(RegExp(r'\s+')).map((w) => w[0]).take(2).join().toUpperCase()
-        : null;
-
-    final cityName = (_currentAddress.isNotEmpty &&
-        _currentAddress.trim().toLowerCase() != 'default')
-    ? _currentAddress.split(',').first.trim()
-    : '';
-    final subtitleParts = <String>[
-      if (cityName.isNotEmpty) cityName,
-      if (hasHome && stats != null) '${stats['devices']} devices',
-      if (alerts.isNotEmpty) '${alerts.length} alert${alerts.length == 1 ? '' : 's'}',
-    ];
-    final subtitle = subtitleParts.join(' · ');
-
-    return Row(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: AppColors.primarySoft,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: const Icon(Icons.home_rounded, color: AppColors.primary, size: 18),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                hasName ? 'Good day, $trimmedName 👋' : 'Good day 👋',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w600),
-              ),
-              if (subtitle.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
-                ),
-              ],
-            ],
-          ),
-        ),
-        InkWell(
-          onTap: widget.onProfileTap ?? () => _showProfileSheet(context),
-          borderRadius: BorderRadius.circular(20),
-          child: CircleAvatar(
-            radius: 17,
-            backgroundColor: AppColors.primary,
-            child: initials != null
-                ? Text(
-                    initials,
-                    style: const TextStyle(
-                        color: AppColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.bold),
-                  )
-                : const Icon(Icons.person_rounded, color: AppColors.textPrimary, size: 16),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // =====================================================================
-  // NEW DESIGN — Buildings header, chips, overview card
-  // =====================================================================
-
-  // "Buildings                         Manage >"
-  Widget _buildBuildingsHeader() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        const Text('Buildings',
-            style: TextStyle(color: AppColors.textSecondary, fontSize: 16, fontWeight: FontWeight.w600)),
-        InkWell(
-          onTap: widget.onProfileTap ?? () => _showProfileSheet(context), // has MY HOMES list
-          borderRadius: BorderRadius.circular(8),
-          child: const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            child: Row(children: [
-              Text('Manage', style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
-              Icon(Icons.chevron_right_rounded, color: AppColors.textSecondary, size: 18),
-            ]),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // Building chips: selected = gradient + check + little pointer underneath.
-  Widget _buildHomeSwitcher() {
-    return SizedBox(
-      height: 56, // extra room for the triangle pointer
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: _homes.length + 1,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
-        itemBuilder: (context, index) {
-          if (index == _homes.length) {
-            return Align(
-              alignment: Alignment.topCenter,
-              child: InkWell(
-                onTap: _openAddHomeDialog,
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  width: 52,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.primary),
-                  ),
-                  child: const Icon(Icons.add_rounded, color: AppColors.primary, size: 24),
+            return InkWell(
+              onTap: _openDefaultHomeDevices,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: AppColors.borderSubtle,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: (imageUrl != null && imageUrl.isNotEmpty)
+                          ? Image.network(imageUrl,
+                              fit: BoxFit.cover, errorBuilder: (_, __, ___) => fallback)
+                          : fallback,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: AppColors.textFaint, size: 18),
+                  ],
                 ),
               ),
             );
-          }
-          final selected = index == _selectedHomeIndex;
-          return GestureDetector(
-            onTap: () async {
-  setState(() {
-    _selectedHomeIndex = index;
-    _serviceCounts.clear();
-  });
-  final hid = _homes[index]['id']?.toString();
-  if (hid != null && hid.isNotEmpty) {
-    await SessionManager.updateHomeId(hid);
-  }
-  _prefetchServiceCounts();
-},
-            child: Column(
-              children: [
-                Container(
-                  height: 46,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    gradient: selected
-                        ? const LinearGradient(colors: [Color(0xFF1E88FF), Color(0xFF1565D8)])
-                        : null,
-                    border: Border.all(color: selected ? AppColors.primary : AppColors.borderMuted),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.apartment_rounded,
-                          size: 22, color: selected ? Colors.white : AppColors.textSecondary),
-                      const SizedBox(width: 8),
-                      Text(_homeLabel(_homes[index], index),
-                          style: TextStyle(
-                              color: selected ? Colors.white : AppColors.textPrimary,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600)),
-                      if (selected) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          width: 22,
-                          height: 22,
-                          decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                          child: const Icon(Icons.check_rounded, size: 15, color: Color(0xFF1565D8)),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                if (selected)
-                  CustomPaint(size: const Size(14, 7), painter: _TrianglePainter(AppColors.primary)),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  // Big overview card: hero + rooms panel + add room + stat tiles.
-  Widget _buildOverviewCard(Map<String, int> stats) {
-    final name = _homeLabel(_currentHome!, _selectedHomeIndex);
-
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF0F2347), Color(0xFF0A1428)],
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ---- Hero: text on the left, building image fading in on the right ----
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-            child: SizedBox(
-              width: double.infinity, // fill the card so the photo can sit at the right edge
-              height: 126,
-              child: Stack(
-                children: [
-                  // Building photo pinned to the top-right corner of the card.
-                  Positioned(
-                    right: -14,
-                    top: 0,
-                    height: 126,
-                    width: 230,
-                    child: ShaderMask(
-                      // soft fade on the left edge so the text stays readable
-                      shaderCallback: (r) => const LinearGradient(
-                        begin: Alignment.centerLeft,
-                        end: Alignment.centerRight,
-                        colors: [Colors.transparent, Colors.black],
-                        stops: [0.0, 0.35],
-                      ).createShader(r),
-                      blendMode: BlendMode.dstIn,
-                      child: Image.asset(
-                        'assets/images/house1.png',
-                        fit: BoxFit.contain,
-                        alignment: Alignment.topRight,
-                        errorBuilder: (_, _, _) => Align(
-                          alignment: Alignment.topRight,
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: 12, right: 24),
-                            child: Icon(Icons.apartment_rounded,
-                                size: 90, color: AppColors.primary.withValues(alpha: 0.35)),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('SELECTED BUILDING',
-                          style: TextStyle(
-                              color: AppColors.primary, fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: 0.8)),
-                      const SizedBox(height: 6),
-                      Text('$name overview',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: AppColors.textPrimary, fontSize: 20, fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 4),
-                      Text('${stats['devices']} devices across ${stats['rooms']} rooms',
-                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 14)),
-                    ],
-                  ),
-                ),
-                ],
-              ),
-            ),
-          ),
-
-          // ---- Rooms panel ----
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 8),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.03),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.borderSubtle),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Rooms (${stats['rooms']})',
-                        style: const TextStyle(
-                            color: AppColors.textSecondary, fontSize: 16, fontWeight: FontWeight.w600)),
-                    InkWell(
-                      onTap: _openAllRoomsSheet, // TODO: open full rooms list screen
-                      borderRadius: BorderRadius.circular(8),
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                        child: Row(children: [
-                          Text('View all', style: TextStyle(color: AppColors.primary, fontSize: 13)),
-                          Icon(Icons.chevron_right_rounded, color: AppColors.primary, size: 18),
-                        ]),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                _buildRoomsGrid(),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: _addRoomButton(),
-          ),
-          const SizedBox(height: 12),
-
-          // ---- Stat tiles ----
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-            child: Row(
-              children: [
-                _statTile(Icons.warning_amber_rounded, AppColors.warning, '${stats['attention']}', 'Attention',
-                    filled: stats['attention']! > 0),
-                _statTile(Icons.verified_user_outlined, AppColors.success, '${stats['warranty']}', 'Warranty'),
-                _statTile(Icons.devices_other_rounded, AppColors.primary, '${stats['devices']}', 'Devices'),
-                _statTile(Icons.meeting_room_outlined, AppColors.primary, '${stats['rooms']}', 'Rooms'),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _statTile(IconData icon, Color color, String value, String label,
-      {bool filled = false, VoidCallback? onTap}) {
-    return Expanded(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 3),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: filled ? 0.12 : 0.06),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: color.withValues(alpha: filled ? 0.5 : 0.3)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Icon(icon, color: color, size: 22),
-                    const Icon(Icons.chevron_right_rounded, color: AppColors.textMuted, size: 16),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(value,
-                    style: const TextStyle(color: AppColors.textPrimary, fontSize: 20, fontWeight: FontWeight.w700)),
-                Text(label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: AppColors.textSecondary, fontSize: 11)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
- // ---------------------------------------------------------------------
-// CHANGE 1: REPLACE the existing `_buildRoomsGrid()` with this.
-// Home screen shows only the first 4 rooms, in smaller cards.
-// ---------------------------------------------------------------------
-static const int _maxRoomsOnHome = 4;
- 
-Widget _buildRoomsGrid() {
-  final rooms = _displayRooms.take(_maxRoomsOnHome).toList();
-  return GridView.builder(
-    shrinkWrap: true,
-    physics: const NeverScrollableScrollPhysics(),
-    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-      crossAxisCount: 2,
-      mainAxisSpacing: 10,
-      crossAxisSpacing: 10,
-      mainAxisExtent: 112, // was 172
-    ),
-    itemCount: rooms.length,
-    itemBuilder: (context, index) {
-      return _roomCard(rooms[index].key, rooms[index].value);
-    },
-  );
-}
-
-// ---------------------------------------------------------------------
-// CHANGE 2: REPLACE the existing `_roomCard(...)` with this compact one.
-// Header (icon + name + count) and ONE preview line (+N on the right).
-// `onBeforeOpen` lets the "View all" sheet close itself before navigating.
-// ---------------------------------------------------------------------
-Widget _roomCard(String roomKey, String displayName, {VoidCallback? onBeforeOpen}) {
-  final items = _currentRooms[roomKey] ?? [];
-  final first = items.isNotEmpty ? items.first : null;
-  final extra = items.length - 1;
- 
-  return InkWell(
-    onTap: () {
-      onBeforeOpen?.call();
-      _openRoomDetail(roomKey, displayName);
-    },
-    onLongPress: () => _confirmDeleteRoom(roomKey, displayName),
-    borderRadius: BorderRadius.circular(14),
-    child: Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.03),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: Icon(_iconForRoom(roomKey), color: AppColors.primary, size: 17),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w700)),
-                    Text('${items.length} appliance${items.length == 1 ? '' : 's'}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: AppColors.textSecondary, fontSize: 10.5)),
-                  ],
+          }),
+          if (allDevices.length > 5)
+            InkWell(
+              onTap: _openDefaultHomeDevices,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  AppStrings.moreCount(allDevices.length - 5),
+                  style: TextStyle(
+                      color: AppColors.primary, fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
-              const Icon(Icons.chevron_right_rounded, color: AppColors.textMuted, size: 15),
-            ],
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 7),
-            child: Divider(height: 1, color: AppColors.borderSubtle),
-          ),
-          if (first == null)
-            const Text('No appliances yet',
-                style: TextStyle(color: AppColors.textDisabled, fontSize: 10.5))
-          else
-            Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(5),
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: (first['imageUrl'] != null && first['imageUrl'].toString().isNotEmpty)
-                        ? Image.network(
-                            first['imageUrl'].toString(),
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Icon(
-                                _iconForAppliance(first['product']?.toString() ?? ''),
-                                size: 14,
-                                color: AppColors.textFaint),
-                          )
-                        : Icon(_iconForAppliance(first['product']?.toString() ?? ''),
-                            size: 14, color: AppColors.textFaint),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(first['product']?.toString() ?? '',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 11.5)),
-                ),
-                if (extra > 0)
-                  Text('+$extra',
-                      style: const TextStyle(
-                          color: AppColors.primary, fontSize: 11.5, fontWeight: FontWeight.w700)),
-              ],
             ),
-        ],
-      ),
-    ),
-  );
-}
-// ---------------------------------------------------------------------
-// CHANGE 3a: ADD this new method (anywhere inside _HomeTabState).
-// Bottom sheet that lists EVERY room.
-// ---------------------------------------------------------------------
-void _openAllRoomsSheet() {
-  showModalBottomSheet(
-    context: context,
-    backgroundColor: AppColors.cardBg,
-    isScrollControlled: true,
-    shape: AppDecor.sheetShape,
-    builder: (sheetContext) {
-      final rooms = _displayRooms;
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(sheetContext).size.height * 0.8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('All rooms (${rooms.length})', style: AppText.dialogTitle),
-                  InkWell(
-                    onTap: () => Navigator.pop(sheetContext),
-                    borderRadius: BorderRadius.circular(20),
-                    child: const Padding(
-                      padding: EdgeInsets.all(4),
-                      child: Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 22),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              const Text('Tap to open · long-press to delete', style: AppText.faintCaption),
-              const SizedBox(height: 14),
-              Flexible(
-                child: GridView.builder(
-                  shrinkWrap: true,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    mainAxisSpacing: 10,
-                    crossAxisSpacing: 10,
-                    mainAxisExtent: 112,
-                  ),
-                  itemCount: rooms.length,
-                  itemBuilder: (context, i) => _roomCard(
-                    rooms[i].key,
-                    rooms[i].value,
-                    onBeforeOpen: () => Navigator.pop(sheetContext), // close sheet, then open room
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
-}
-
-  // "Add New Room" — full-width outlined button below the rooms grid.
-  Widget _addRoomButton() {
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        onPressed: _openAddRoomDialog,
-        style: OutlinedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          side: BorderSide(color: AppColors.primaryBorder.withValues(alpha: 0.5)),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-        icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.primary, size: 18),
-        label: const Text('Add New Room',
-            style: TextStyle(color: AppColors.primary, fontSize: 13, fontWeight: FontWeight.w600)),
-      ),
-    );
-  }
-
-  Widget _buildAlertCard(Map<String, String> alert) {
-    final isDanger = alert['type'] == 'danger';
-    final color = AppColors.statusColor(alert['type'] ?? '');
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(isDanger ? Icons.error_outline_rounded : Icons.access_time_rounded, color: color, size: 18),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(alert['title'] ?? '',
-                        style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 2),
-                    Text(alert['subtitle'] ?? '', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          if (isDanger) ...[
-            const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Opening repair booking…')),
-                  );
-                },
-                style: OutlinedButton.styleFrom(
-                  side: BorderSide(color: color.withValues(alpha: 0.6)),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                ),
-                child: Text('Book Local Repair', style: TextStyle(color: color, fontSize: 12)),
-              ),
-            ),
-          ],
         ],
       ),
     );
   }
 }
 
-// Tiny triangle under the selected building chip.
-class _TrianglePainter extends CustomPainter {
+// Removes the stretch/glow overscroll effect so the page never visually
+// moves when the user pulls down. Pull-to-refresh spinner still works.
+class _NoStretchScrollBehavior extends MaterialScrollBehavior {
+  const _NoStretchScrollBehavior();
+
+  @override
+  Widget buildOverscrollIndicator(
+      BuildContext context, Widget child, ScrollableDetails details) {
+    return child;
+  }
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) => const ClampingScrollPhysics();
+}
+
+// ── House + gear icon (Set Up Your Home) ──
+class HouseGearIcon extends StatelessWidget {
   final Color color;
-  _TrianglePainter(this.color);
+  final Color bg; // gear kitta irukkura gap ku button background color
+  final double size;
+  const HouseGearIcon({super.key, required this.color, required this.bg, this.size = 32});
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size(size, size), painter: _HouseGearPainter(color, bg));
+}
+
+class _HouseGearPainter extends CustomPainter {
+  final Color color;
+  final Color bg;
+  _HouseGearPainter(this.color, this.bg);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..moveTo(0, 0)
-      ..lineTo(size.width, 0)
-      ..lineTo(size.width / 2, size.height)
-      ..close();
-    canvas.drawPath(path, Paint()..color = color);
+    canvas.scale(size.width / 100, size.height / 100);
+
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 7
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    // roof (wide, slightly overhanging)
+    final roof = Path()
+      ..moveTo(4, 50)
+      ..lineTo(42, 12)
+      ..lineTo(80, 50);
+    canvas.drawPath(roof, stroke);
+
+    // chimney
+    canvas.drawLine(const Offset(64, 24), const Offset(64, 36), stroke);
+
+    // walls: left wall + floor (stops before gear), right wall top part
+    final walls = Path()
+      ..moveTo(16, 42)
+      ..lineTo(16, 88)
+      ..lineTo(44, 88)
+      ..moveTo(68, 42)
+      ..lineTo(68, 50);
+    canvas.drawPath(walls, stroke);
+
+    // small inner "F" / window mark
+    canvas.drawLine(const Offset(36, 72), const Offset(36, 56), stroke);
+    canvas.drawLine(const Offset(36, 56), const Offset(46, 56), stroke);
+    canvas.drawLine(const Offset(36, 64), const Offset(44, 64), stroke);
+
+    // gear (bottom-right, overlapping house corner)
+    const c = Offset(74, 76);
+    canvas.drawCircle(c, 21, Paint()..color = bg); // clear area behind gear
+
+    final gear = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 6
+      ..strokeCap = StrokeCap.butt;
+    canvas.drawCircle(c, 10, gear);
+    for (int i = 0; i < 8; i++) {
+      final a = i * math.pi / 4;
+      final d = Offset(math.cos(a), math.sin(a));
+      canvas.drawLine(c + d * 13, c + d * 19, gear);
+    }
   }
 
   @override
-  bool shouldRepaint(covariant _TrianglePainter old) => old.color != color;
+  bool shouldRepaint(covariant _HouseGearPainter old) =>
+      old.color != color || old.bg != bg;
 }
 
-// =======================================================================
-// ROOM DETAIL SCREEN
-// =======================================================================
-class _RoomDetailScreen extends StatefulWidget {
-  final String roomKey;
-  final String roomName;
-  final List<Map<String, dynamic>> items;
-  final IconData Function(String) iconForAppliance;
-  final String mobileNumber;
-  final String address;
-  final String pincode;
-  final String name;
-  final String? homeId;
-
-  const _RoomDetailScreen({
-    required this.roomKey,
-    required this.roomName,
-    required this.items,
-    required this.iconForAppliance,
-    required this.mobileNumber,
-    required this.address,
-    required this.pincode,
-    this.name = '',
-    this.homeId,
-  });
+// ── Monitor + phone icon (Add Your Devices) ──
+class DevicesIcon extends StatelessWidget {
+  final Color color;
+  final Color bg; // icon box background color
+  final double size;
+  const DevicesIcon({super.key, required this.color, required this.bg, this.size = 32});
 
   @override
-  State<_RoomDetailScreen> createState() => _RoomDetailScreenState();
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size(size, size), painter: _DevicesPainter(color, bg));
 }
 
-class _RoomDetailScreenState extends State<_RoomDetailScreen> {
-  late List<Map<String, dynamic>> _items;
-  bool _deleting = false;
-
-  // "brand|product|tier" -> fetched provider list, cached so re-opening the
-  // same appliance's booking sheet doesn't re-hit the API.
-  final Map<String, List<Map<String, dynamic>>> _serviceCache = {};
+class _DevicesPainter extends CustomPainter {
+  final Color color;
+  final Color bg;
+  _DevicesPainter(this.color, this.bg);
 
   @override
-  void initState() {
-    super.initState();
-    _items = List<Map<String, dynamic>>.from(widget.items);
-  }
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 100, size.height / 100);
 
-  // Opens the given image URL full-screen, pinch-to-zoom enabled.
-  void _openImagePreview(BuildContext context, String url) {
-    showDialog(
-      context: context,
-      builder: (_) => Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.all(16),
-        child: GestureDetector(
-          onTap: () => Navigator.pop(context),
-          child: InteractiveViewer(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.network(
-                url,
-                errorBuilder: (_, _, _) => const Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Icon(Icons.broken_image_outlined, color: AppColors.textFaint, size: 40),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 6
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    // monitor
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(const Rect.fromLTWH(6, 12, 68, 46), const Radius.circular(6)),
+      stroke,
     );
-  }
+    // stand
+    canvas.drawLine(const Offset(40, 58), const Offset(40, 74), stroke);
+    canvas.drawLine(const Offset(24, 78), const Offset(56, 78), stroke);
 
-  Future<void> _submitDeleteProduct(String product) async {
-    if (widget.homeId == null || _deleting) return;
-    setState(() => _deleting = true);
-    try {
-      final response = await ApiClient.delete(
-        ApiConfig.productDeleteUrl(widget.homeId!),
-        body: {'roomName': widget.roomKey, 'product': product},
-      );
-
-      debugPrint('🗑️ Delete product status: ${response.statusCode}');
-
-      if (!mounted) return;
-
-      if (response.statusCode == 200) {
-        setState(() {
-          _items.removeWhere((item) => item['product']?.toString() == product);
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$product removed ✅')),
-        );
-      } else {
-        final data = jsonDecode(response.body);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['message']?.toString() ?? 'Could not remove appliance.')),
-        );
-      }
-    } catch (e) {
-      debugPrint('❌ Delete product error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Network error. Try again.')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _deleting = false);
-    }
-  }
-
-  Future<void> _confirmDeleteProduct(String product) async {
-    final ok = await showConfirmActionDialog(
-      context,
-      title: 'Remove appliance?',
-      content: '$product will be removed from ${widget.roomName}.',
-    );
-    if (ok == true) _submitDeleteProduct(product);
-  }
-
-  void _openEditDeviceDialog(Map<String, dynamic> item) {
-    final deviceId = (item['deviceId'] ?? item['_id'])?.toString();
-    if (deviceId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('This item has no deviceId, so it cannot be edited.')),
-      );
-      return;
-    }
-
-    final productController = TextEditingController(text: item['product']?.toString() ?? '');
-    final brandController = TextEditingController(text: item['brand']?.toString() ?? '');
-    final warrantyController = TextEditingController(text: item['warranty']?.toString() ?? '');
-    bool isSaving = false;
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          backgroundColor: AppColors.cardBg,
-          shape: AppDecor.dialogShape,
-          title: const Text('Edit Appliance', style: AppText.dialogTitle),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AppDialogField(controller: productController, hint: 'Product name'),
-              const SizedBox(height: 10),
-              AppDialogField(controller: brandController, hint: 'Brand'),
-              const SizedBox(height: 10),
-              AppDialogField(controller: warrantyController, hint: 'Warranty (e.g. 2 Years)'),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
-              child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-              onPressed: isSaving
-                  ? null
-                  : () async {
-                      setDialogState(() => isSaving = true);
-                      final result = await EntityUpdateService.update(
-                        homeId: widget.homeId,
-                        deviceId: deviceId,
-                        product: productController.text.trim().isNotEmpty
-                            ? productController.text.trim()
-                            : null,
-                        brand: brandController.text.trim().isNotEmpty
-                            ? brandController.text.trim()
-                            : null,
-                        warranty: warrantyController.text.trim().isNotEmpty
-                            ? warrantyController.text.trim()
-                            : null,
-                      );
-                      if (dialogContext.mounted) Navigator.pop(dialogContext);
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                            content: Text(result['success'] == true
-                                ? 'Appliance updated ✅'
-                                : (result['message']?.toString() ?? 'Update failed'))),
-                      );
-                      if (result['success'] == true) {
-                        setState(() {
-                          item['product'] = productController.text.trim();
-                          item['brand'] = brandController.text.trim();
-                          item['warranty'] = warrantyController.text.trim();
-                        });
-                      }
-                    },
-              child: isSaving
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(color: AppColors.textPrimary, strokeWidth: 2))
-                  : const Text('Save', style: TextStyle(color: AppColors.textPrimary)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------
-  // BOOK SERVICE PROVIDER — button color/label/tier follow warranty status.
-  // ---------------------------------------------------------------------
-  bool _isItemUnderWarranty(Map<String, dynamic> item) {
-    final expiry = WarrantyUtils.parseExpiry(
-      item['warranty']?.toString(),
-      referenceDate: DateTime.tryParse(item['createdAt']?.toString() ?? ''),
-    );
-    return expiry != null && expiry.isAfter(DateTime.now());
-  }
-
-  // Short pill text — "8 months left", "Expired 12 days ago", or a fallback.
-  String _warrantyStatusText(Map<String, dynamic> item) {
-    final expiry = WarrantyUtils.parseExpiry(
-      item['warranty']?.toString(),
-      referenceDate: DateTime.tryParse(item['createdAt']?.toString() ?? ''),
-    );
-    if (expiry == null) return 'Warranty status unknown';
-
-    final daysDiff = expiry.difference(DateTime.now()).inDays;
-    if (daysDiff < 0) {
-      final days = -daysDiff;
-      return 'Expired $days day${days == 1 ? '' : 's'} ago';
-    }
-    if (daysDiff >= 60) {
-      final months = (daysDiff / 30).round();
-      return '$months month${months == 1 ? '' : 's'} left';
-    }
-    return '$daysDiff day${daysDiff == 1 ? '' : 's'} left';
-  }
-
-  Future<List<Map<String, dynamic>>> _fetchNearbyProviders(
-    Map<String, dynamic> item,
-    bool isUnderWarranty,
-  ) async {
-    final brand = item['brand']?.toString() ?? '';
-    final product = item['product']?.toString() ?? '';
-    final cacheKey = '$brand|$product|$isUnderWarranty'.toLowerCase();
-    if (_serviceCache.containsKey(cacheKey)) return _serviceCache[cacheKey]!;
-
-    try {
-      final response = await ApiClient.post(ApiConfig.nearbyServiceUrl, body: {
-        'brand': brand,
-        'product': product,
-        'pincode': widget.pincode,
-        'isUnderWarranty': isUnderWarranty,
-      });
-
-      debugPrint('🛠️ Nearby service status: ${response.statusCode}');
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true && data['data'] != null) {
-          final rawData = data['data'];
-          final List<dynamic> rawList = rawData is List ? rawData : [rawData];
-          final list = rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          _serviceCache[cacheKey] = list;
-          return list;
-        }
-      }
-    } catch (e) {
-      debugPrint('❌ Nearby service fetch error: $e');
-    }
-    return [];
-  }
-
-  Future<void> _callNumber(String phone) async {
-    final uri = Uri(scheme: 'tel', path: phone);
-    try {
-      await launchUrl(uri);
-    } catch (e) {
-      debugPrint('Call launch error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Could not start call.')));
-      }
-    }
-  }
-
-  Future<void> _openMapDirections(String address) async {
-    final query = Uri.encodeComponent(address);
-    final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$query');
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (e) {
-      debugPrint('Directions launch error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Could not open maps.')));
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------------
-  // CREATE SERVICE TICKET — POST /createServiceTicket.
-  // ---------------------------------------------------------------------
-  Future<bool> _submitServiceTicket({
-    required Map<String, dynamic> provider,
-    required Map<String, dynamic> item,
-    required bool isUnderWarranty,
-    String? availableTime,
-  }) async {
-    final providerMobile = (provider['mobile'] ?? provider['phone'])?.toString();
-    if (providerMobile == null || providerMobile.isEmpty || providerMobile == 'N/A') {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This provider has no contact number on file.')),
-        );
-      }
-      return false;
-    }
-
-    final product = item['product']?.toString() ?? 'Appliance';
-    final brand = item['brand']?.toString() ?? '';
-    final label = brand.isNotEmpty && brand.toUpperCase() != 'N/A' ? '$brand $product' : product;
-    final warrantyNote = isUnderWarranty ? 'Under warranty' : 'Out of warranty';
-
-    try {
-      final response = await ApiClient.post(ApiConfig.createServiceTicketUrl, body: {
-        'customerName': widget.name.isNotEmpty ? widget.name : 'Customer',
-        'cust_number': ApiConfig.stripCountryCode(widget.mobileNumber),
-        'address': widget.address,
-        'description': '$label — $warrantyNote. Room: ${widget.roomName}.',
-        'providerMobile': providerMobile,
-        if (availableTime != null && availableTime.trim().isNotEmpty)
-          'availableTime': availableTime.trim(),
-      });
-
-      debugPrint('🎫 Create ticket status: ${response.statusCode}');
-
-      if (!mounted) return false;
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Service booked ✅ — the provider will reach out shortly.')),
-        );
-        return true;
-      } else {
-        final data = jsonDecode(response.body);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['message']?.toString() ?? 'Could not book this provider.')),
-        );
-        return false;
-      }
-    } catch (e) {
-      debugPrint('❌ Create ticket error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Network error. Try again.')),
-        );
-      }
-      return false;
-    }
-  }
-
-  // Confirm dialog — optional preferred time slot before ticket creation.
-  void _openBookingDialog(Map<String, dynamic> provider, Map<String, dynamic> item, bool isUnderWarranty) {
-    final timeController = TextEditingController();
-    bool isSubmitting = false;
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (dialogContext, setDialogState) {
-            return AlertDialog(
-              backgroundColor: AppColors.cardBg,
-              shape: AppDecor.dialogShape,
-              title: const Text('Confirm booking', style: AppText.dialogTitle),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${provider['name'] ?? 'Provider'} will be notified about your ${item['product'] ?? 'appliance'}.',
-                    style: AppText.faintCaption,
-                  ),
-                  const SizedBox(height: 14),
-                  AppDialogField(
-                    controller: timeController,
-                    hint: 'Preferred time (optional, e.g. Tomorrow 10 AM)',
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: isSubmitting ? null : () => Navigator.pop(dialogContext),
-                  child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-                  onPressed: isSubmitting
-                      ? null
-                      : () async {
-                          setDialogState(() => isSubmitting = true);
-                          final ok = await _submitServiceTicket(
-                            provider: provider,
-                            item: item,
-                            isUnderWarranty: isUnderWarranty,
-                            availableTime: timeController.text,
-                          );
-                          if (dialogContext.mounted) Navigator.pop(dialogContext);
-                          if (ok && mounted) Navigator.pop(context); // close the provider sheet too
-                        },
-                  child: isSubmitting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(color: AppColors.textPrimary, strokeWidth: 2),
-                        )
-                      : const Text('Book', style: TextStyle(color: AppColors.textPrimary)),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  void _openServiceBookingSheet(Map<String, dynamic> item) {
-    final isUnderWarranty = _isItemUnderWarranty(item);
-    final product = item['product']?.toString() ?? 'Appliance';
-    final accent = isUnderWarranty ? AppColors.success : AppColors.danger;
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.cardBg,
-      isScrollControlled: true,
-      shape: AppDecor.sheetShape,
-      builder: (sheetContext) {
-        return FutureBuilder<List<Map<String, dynamic>>>(
-          future: _fetchNearbyProviders(item, isUnderWarranty),
-          builder: (context, snapshot) {
-            final loading = snapshot.connectionState == ConnectionState.waiting;
-            final providers = snapshot.data ?? [];
-
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(
-                          isUnderWarranty ? Icons.shield_outlined : Icons.build_rounded,
-                          color: accent,
-                          size: 18,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              isUnderWarranty ? 'Authorized service centers' : 'Local repair providers',
-                              style: AppText.dialogTitle,
-                            ),
-                            const SizedBox(height: 2),
-                            Text('$product · Pincode ${widget.pincode}', style: AppText.caption),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  if (loading)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 30),
-                      child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
-                    )
-                  else if (providers.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 20),
-                      child: Text(
-                        'No service providers found nearby.',
-                        style: AppText.faintCaption,
-                      ),
-                    )
-                  else
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.55),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: providers.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
-                        itemBuilder: (context, i) {
-                          final p = providers[i];
-                          final phone = (p['mobile'] ?? p['phone'])?.toString();
-                          final address = p['address']?.toString();
-                          final ratingRaw = p['rating'];
-                          final rating = ratingRaw != null && ratingRaw.toString() != 'N/A'
-                              ? double.tryParse(ratingRaw.toString())
-                              : null;
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              ServiceProviderCard(
-                                name: p['name']?.toString() ?? 'Not available',
-                                address: address,
-                                phone: phone,
-                                rating: rating,
-                                onCall: (phone != null && phone.isNotEmpty && phone != 'N/A')
-                                    ? () => _callNumber(phone)
-                                    : null,
-                                onDirections: (address != null &&
-                                        address.isNotEmpty &&
-                                        address != 'Address not available')
-                                    ? () => _openMapDirections(address)
-                                    : null,
-                              ),
-                              const SizedBox(height: 6),
-                              SizedBox(
-                                width: double.infinity,
-                                child: ElevatedButton.icon(
-                                  onPressed: (phone != null && phone.isNotEmpty && phone != 'N/A')
-                                      ? () => _openBookingDialog(p, item, isUnderWarranty)
-                                      : null,
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: accent,
-                                    padding: const EdgeInsets.symmetric(vertical: 8),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                                  ),
-                                  icon: const Icon(Icons.calendar_month_rounded, size: 15, color: Colors.white),
-                                  label: const Text('Book this provider',
-                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white)),
-                                ),
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
+    // phone (fill first so monitor line is hidden behind it)
+    final phone = RRect.fromRectAndRadius(
+        const Rect.fromLTWH(60, 38, 30, 50), const Radius.circular(6));
+    canvas.drawRRect(phone, Paint()..color = bg);
+    canvas.drawRRect(phone, stroke);
+    canvas.drawLine(const Offset(70, 79), const Offset(80, 79), stroke);
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.scaffoldBg,
-      appBar: AppBar(
-        backgroundColor: AppColors.scaffoldBg,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: AppColors.textPrimary),
-        title: Text(widget.roomName, style: const TextStyle(color: AppColors.textPrimary)),
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: AppColors.primary,
-        onPressed: () {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => ScanTab(
-                mobileNumber: widget.mobileNumber,
-                address: widget.address,
-                pincode: widget.pincode,
-                name: widget.name,
-                homeId: widget.homeId,
-                initialRoom: widget.roomName,
-                lockRoom: true,
-                onBack: () => Navigator.pop(context),
-              ),
-            ),
-          );
-        },
-        icon: const Icon(Icons.qr_code_scanner_rounded, color: AppColors.textPrimary, size: 20),
-        label: const Text('Add appliance',
-            style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w600)),
-      ),
-      body: _items.isEmpty
-          ? const Center(
-              child: Text('No appliances in this room yet.\nScan one and pick this room.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: AppColors.textMuted)),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.all(20),
-              itemCount: _items.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 12),
-              itemBuilder: (context, index) {
-                final item = _items[index];
-                final product = item['product']?.toString() ?? 'Unknown';
-                final brand = item['brand']?.toString() ?? 'N/A';
-                final photoUrl = item['imageUrl']?.toString();
-                final warrantyCardUrl = item['warrantyCardUrl']?.toString();
-
-                final isUnderWarranty = _isItemUnderWarranty(item);
-                final accent = isUnderWarranty ? AppColors.success : AppColors.danger;
-                final statusText = _warrantyStatusText(item);
-                final statusIcon = isUnderWarranty ? Icons.verified_rounded : Icons.error_rounded;
-
-                return ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: Stack(
-                    children: [
-                      Container(
-                        decoration: BoxDecoration(
-                          color: AppColors.cardBg,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: AppColors.borderSubtle),
-                        ),
-                        padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                // Thumbnail with a small status badge in its corner.
-                                Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    GestureDetector(
-                                      onTap: (photoUrl != null && photoUrl.isNotEmpty)
-                                          ? () => _openImagePreview(context, photoUrl)
-                                          : null,
-                                      child: Container(
-                                        width: 52,
-                                        height: 52,
-                                        decoration: BoxDecoration(
-                                          color: accent.withValues(alpha: 0.12),
-                                          borderRadius: BorderRadius.circular(14),
-                                        ),
-                                        clipBehavior: Clip.antiAlias,
-                                        child: (photoUrl != null && photoUrl.isNotEmpty)
-                                            ? Image.network(
-                                                photoUrl,
-                                                fit: BoxFit.cover,
-                                                errorBuilder: (_, _, _) => Icon(
-                                                    widget.iconForAppliance(product), color: accent, size: 26),
-                                              )
-                                            : Icon(widget.iconForAppliance(product), color: accent, size: 26),
-                                      ),
-                                    ),
-                                    Positioned(
-                                      bottom: -4,
-                                      right: -4,
-                                      child: Container(
-                                        width: 18,
-                                        height: 18,
-                                        decoration: BoxDecoration(
-                                          color: accent,
-                                          shape: BoxShape.circle,
-                                          border: Border.all(color: AppColors.cardBg, width: 2),
-                                        ),
-                                        child: Icon(statusIcon, size: 11, color: Colors.white),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(10),
-                                    onTap: () => _openEditDeviceDialog(item),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Expanded(
-                                              child: Text(product,
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                      color: AppColors.textPrimary,
-                                                      fontSize: 15,
-                                                      fontWeight: FontWeight.w600)),
-                                            ),
-                                            PopupMenuButton<String>(
-                                              padding: EdgeInsets.zero,
-                                              icon: const Icon(Icons.more_vert_rounded,
-                                                  color: AppColors.textMuted, size: 18),
-                                              color: AppColors.cardBg,
-                                              onSelected: (value) {
-                                                if (value == 'edit') _openEditDeviceDialog(item);
-                                                if (value == 'service') _openServiceBookingSheet(item);
-                                                if (value == 'delete') {
-                                                  if (!_deleting) _confirmDeleteProduct(product);
-                                                }
-                                              },
-                                              itemBuilder: (context) => [
-                                                const PopupMenuItem(
-                                                  value: 'edit',
-                                                  child: Row(children: [
-                                                    Icon(Icons.edit_outlined, size: 16, color: AppColors.primary),
-                                                    SizedBox(width: 8),
-                                                    Text('Edit', style: TextStyle(color: AppColors.textPrimary)),
-                                                  ]),
-                                                ),
-                                                const PopupMenuItem(
-                                                  value: 'service',
-                                                  child: Row(children: [
-                                                    Icon(Icons.build_rounded, size: 16, color: AppColors.primary),
-                                                    SizedBox(width: 8),
-                                                    Text('Find service',
-                                                        style: TextStyle(color: AppColors.textPrimary)),
-                                                  ]),
-                                                ),
-                                                const PopupMenuItem(
-                                                  value: 'delete',
-                                                  child: Row(children: [
-                                                    Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
-                                                    SizedBox(width: 8),
-                                                    Text('Remove', style: TextStyle(color: AppColors.danger)),
-                                                  ]),
-                                                ),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 3),
-                                        Text(brand,
-                                            style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
-                                        const SizedBox(height: 8),
-                                        // Warranty status pill
-                                        Row(
-                                          children: [
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                                              decoration: BoxDecoration(
-                                                color: accent.withValues(alpha: 0.12),
-                                                borderRadius: BorderRadius.circular(20),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    isUnderWarranty
-                                                        ? Icons.shield_outlined
-                                                        : Icons.access_time_filled_rounded,
-                                                    size: 12,
-                                                    color: accent,
-                                                  ),
-                                                  const SizedBox(width: 5),
-                                                  Text(
-                                                    statusText,
-                                                    style: TextStyle(
-                                                        color: accent, fontSize: 11, fontWeight: FontWeight.w600),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                            if (warrantyCardUrl != null && warrantyCardUrl.isNotEmpty) ...[
-                                              const SizedBox(width: 8),
-                                              GestureDetector(
-                                                onTap: () => _openImagePreview(context, warrantyCardUrl),
-                                                child: Container(
-                                                  width: 22,
-                                                  height: 22,
-                                                  decoration: BoxDecoration(
-                                                    borderRadius: BorderRadius.circular(6),
-                                                    border: Border.all(color: AppColors.primaryBorder, width: 1),
-                                                  ),
-                                                  clipBehavior: Clip.antiAlias,
-                                                  child: Image.network(
-                                                    warrantyCardUrl,
-                                                    fit: BoxFit.cover,
-                                                    errorBuilder: (_, _, _) => const Icon(Icons.receipt_long,
-                                                        size: 12, color: AppColors.textFaint),
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            const Divider(color: AppColors.borderSubtle, height: 1),
-                            const SizedBox(height: 12),
-                            // Book Service Provider — solid for expired, outlined for healthy.
-                            SizedBox(
-                              width: double.infinity,
-                              child: isUnderWarranty
-                                  ? OutlinedButton.icon(
-                                      onPressed: () => _openServiceBookingSheet(item),
-                                      style: OutlinedButton.styleFrom(
-                                        side: BorderSide(color: accent.withValues(alpha: 0.5)),
-                                        padding: const EdgeInsets.symmetric(vertical: 9),
-                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                      ),
-                                      icon: Icon(Icons.shield_outlined, size: 15, color: accent),
-                                      label: Text('Book authorized service',
-                                          style: TextStyle(
-                                              color: accent, fontSize: 12.5, fontWeight: FontWeight.w600)),
-                                    )
-                                  : ElevatedButton.icon(
-                                      onPressed: () => _openServiceBookingSheet(item),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: accent,
-                                        elevation: 0,
-                                        padding: const EdgeInsets.symmetric(vertical: 9),
-                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                      ),
-                                      icon: const Icon(Icons.build_rounded, size: 15, color: Colors.white),
-                                      label: const Text('Find repair near me',
-                                          style: TextStyle(
-                                              color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600)),
-                                    ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      // Left accent strip — warranty status at a glance.
-                      Positioned(
-                        left: 0,
-                        top: 0,
-                        bottom: 0,
-                        child: Container(width: 4, color: accent),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-    );
-  }
-}
-
-// =======================================================================
-// SERVICE CATEGORY SHEET
-// =======================================================================
-class _ServiceCategorySheet extends StatefulWidget {
-  final String label;
-  final Future<List<Map<String, dynamic>>> Function() fetchServices;
-
-  const _ServiceCategorySheet({
-    required this.label,
-    required this.fetchServices,
-  });
-
-  @override
-  State<_ServiceCategorySheet> createState() => _ServiceCategorySheetState();
-}
-
-class _ServiceCategorySheetState extends State<_ServiceCategorySheet> {
-  static const int _pageSize = 5;
-  static const int _maxResults = 20;
-
-  bool _loading = true;
-  String? _error;
-  List<Map<String, dynamic>> _services = [];
-  int _page = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-  // Called by MainShell when the Home tab is tapped.
-
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-      _page = 0;
-    });
-
-    final results = await widget.fetchServices();
-
-    if (!mounted) return;
-    setState(() {
-      _services = results.take(_maxResults).toList();
-      _loading = false;
-      if (_services.isEmpty) {
-        _error = 'Could not find services near your current location.';
-      }
-    });
-  }
-
-  int get _totalPages => (_services.length / _pageSize).ceil().clamp(1, (_maxResults / _pageSize).ceil());
-
-  List<Map<String, dynamic>> get _pageItems {
-    final start = _page * _pageSize;
-    final end = (start + _pageSize).clamp(0, _services.length);
-    return start < end ? _services.sublist(start, end) : [];
-  }
-
-  Future<void> _callNumber(String phone) async {
-    try {
-      await launchUrl(Uri(scheme: 'tel', path: phone));
-    } catch (e) {
-      debugPrint('Call launch error: $e');
-    }
-  }
-
-  Future<void> _openMapDirections(String address) async {
-    final query = Uri.encodeComponent(address);
-    try {
-      await launchUrl(
-        Uri.parse('https://www.google.com/maps/search/?api=1&query=$query'),
-        mode: LaunchMode.externalApplication,
-      );
-    } catch (e) {
-      debugPrint('Directions launch error: $e');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Header: title + top-right X close button
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(child: Text(widget.label, style: AppText.dialogTitle)),
-              InkWell(
-                onTap: () => Navigator.pop(context),
-                borderRadius: BorderRadius.circular(20),
-                child: const Padding(
-                  padding: EdgeInsets.all(4),
-                  child: Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 22),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          const Text('Near your current location', style: AppText.faintCaption),
-          const SizedBox(height: 16),
-
-          if (_loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 30),
-              child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
-            )
-          else if (_error != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 20),
-              child: Text(_error!, style: AppText.faintCaption),
-            )
-          else ...[
-            ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.5),
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: _pageItems.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 10),
-                itemBuilder: (context, i) {
-                  final s = _pageItems[i];
-                  final phone = s['phone']?.toString();
-                  final address = s['address']?.toString();
-                  final ratingRaw = s['rating'];
-                  final rating = ratingRaw != null && ratingRaw.toString() != 'N/A'
-                      ? double.tryParse(ratingRaw.toString())
-                      : null;
-                  return ServiceProviderCard(
-                    name: s['name']?.toString() ?? 'Not available',
-                    address: address,
-                    phone: phone,
-                    rating: rating,
-                    onCall: (phone != null && phone.isNotEmpty && phone != 'N/A')
-                        ? () => _callNumber(phone)
-                        : null,
-                    onDirections: (address != null &&
-                            address.isNotEmpty &&
-                            address != 'Address not available')
-                        ? () => _openMapDirections(address)
-                        : null,
-                  );
-                },
-              ),
-            ),
-            if (_services.length > _pageSize) ...[
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  TextButton.icon(
-                    onPressed: _page > 0 ? () => setState(() => _page--) : null,
-                    icon: const Icon(Icons.chevron_left_rounded, size: 18),
-                    label: const Text('Previous'),
-                  ),
-                  Text('Page ${_page + 1} of $_totalPages', style: AppText.caption),
-                  TextButton.icon(
-                    onPressed: _page < _totalPages - 1 ? () => setState(() => _page++) : null,
-                    icon: const Icon(Icons.chevron_right_rounded, size: 18),
-                    label: const Text('Next'),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ],
-      ),
-    );
-  }
+  bool shouldRepaint(covariant _DevicesPainter old) =>
+      old.color != color || old.bg != bg;
 }

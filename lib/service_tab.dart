@@ -1,19 +1,28 @@
 // lib/service_tab.dart
 //
 // "Service" screen — ticket list (with invoice-style billing popup, same
-// design as MyTicketsScreen) + a "quick book" grid for common service
-// categories. Also lets the customer cancel a still-open ticket with a
-// reason (bottom sheet, quick-reason chips + custom text).
+// design as MyTicketsScreen) + appliance services + a "quick book" grid for
+// common service categories. Also lets the customer cancel a still-open
+// ticket with a reason (bottom sheet, quick-reason chips + custom text).
+//
+// Quick book uses the shared HomeServices (same as Home tab) — pincode only.
 
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'package:url_launcher/url_launcher.dart';
-import 'package:geolocator/geolocator.dart';
+import 'constants/app_strings.dart';
 import 'constants/api_config.dart';
 import 'theme/app_theme.dart';
-import 'widgets/service_provider_card.dart';
 import 'services/api_client.dart';
+import 'services/home_services.dart';
+import 'services/appliance_services_loader.dart';
+import 'home_tab.dart' show ScanRequest;
+import 'widgets/device_details_sheet.dart';
+import 'widgets/service_group_card.dart';
+import 'widgets/service_group_sheet.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:hive_ce_flutter/hive_ce_flutter.dart';
+import 'models/home_model.dart';
+import 'services/location_helper.dart';
 // ---------------------------------------------------------------------
 // ADD THIS to lib/constants/api_config.dart (if not already present):
 //
@@ -26,6 +35,8 @@ class ServiceTab extends StatefulWidget {
   final String address;
   final String pincode;
   final String name;
+  final String? homeId;
+  final ScanRequest? onScanTap;
 
   const ServiceTab({
     super.key,
@@ -33,102 +44,128 @@ class ServiceTab extends StatefulWidget {
     required this.address,
     required this.pincode,
     this.name = '',
+    this.homeId,
+    this.onScanTap,
   });
 
   @override
-  State<ServiceTab> createState() => _ServiceTabState();
+  State<ServiceTab> createState() => ServiceTabState();
 }
 
-class _ServiceTabState extends State<ServiceTab> {
-    static const List<Map<String, dynamic>> _quickBookCategories = [
-    {'label': 'Electrician', 'type': 'electrician', 'icon': Icons.electrical_services_rounded},
-    {'label': 'Plumber', 'type': 'plumber', 'icon': Icons.plumbing_rounded},
-    {'label': 'AC Service', 'type': 'AC service', 'icon': Icons.ac_unit_rounded},
-    {'label': 'Carpenter', 'type': 'carpenter', 'icon': Icons.carpenter_rounded},
-    {'label': 'Painter', 'type': 'painter', 'icon': Icons.format_paint_rounded},
-    {'label': 'Pest Control', 'type': 'pest control', 'icon': Icons.pest_control_rounded},
-  ];
-
+class ServiceTabState extends State<ServiceTab> {
   bool _loading = true;
+  bool _loadedOnce = false;
   String? _error;
   List<Map<String, dynamic>> _tickets = [];
   String _selectedFilter = 'all'; // 'all', 'open', 'in_progress', 'completed', 'cancelled'
   final Map<String, int> _quickBookCounts = {};
+  double? _gpsLat;
+  double? _gpsLng;
+
+  HomeModel? _myHome() {
+    for (final h in Hive.box<HomeModel>('homes').values) {
+      if (h.id == widget.homeId) return h;
+    }
+    return null;
+  }
+
+  bool get _registered {
+    final h = _myHome();
+    return h != null && h.address.trim().toLowerCase() != 'default';
+  }
+
+  double? get _searchLat =>
+      _registered ? (_myHome()?.latitude ?? _gpsLat) : _gpsLat;
+  double? get _searchLng =>
+      _registered ? (_myHome()?.longitude ?? _gpsLng) : _gpsLng;
 
   static const List<Map<String, String>> _filterOptions = [
-    {'key': 'all', 'label': 'All'},
-    {'key': 'open', 'label': 'Open'},
-    {'key': 'in_progress', 'label': 'In Progress'},
-    {'key': 'completed', 'label': 'Completed'},
-    {'key': 'cancelled', 'label': 'Cancelled'},
+    {'key': 'all', 'label': AppStrings.filterAll},
+    {'key': 'open', 'label': AppStrings.filterOpen},
+    {'key': 'in_progress', 'label': AppStrings.filterInProgress},
+    {'key': 'completed', 'label': AppStrings.filterCompleted},
+    {'key': 'cancelled', 'label': AppStrings.filterCancelled},
   ];
 
   static const double _defaultGstPercent = 18;
+
+  // ---------------------------------------------------------------------
+  // QUICK BOOK COUNTS (shared HomeServices, pincode only)
+  // ---------------------------------------------------------------------
+  void _prefetchQuickBookCounts() {
+    HomeServices.prefetchCounts(
+      widget.pincode,
+      (type, count) {
+        if (mounted) setState(() => _quickBookCounts[type] = count);
+      },
+      latitude: _searchLat,
+      longitude: _searchLng,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     _fetchTickets();
     _prefetchQuickBookCounts();
-  }
-  @override
-  void didUpdateWidget(covariant ServiceTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.pincode != widget.pincode) {
-      setState(() => _quickBookCounts.clear());
+    LocationHelper.current().then((p) {
+      if (p == null || !mounted) return;
+      _gpsLat = p.latitude;
+      _gpsLng = p.longitude;
       _prefetchQuickBookCounts();
-    }
+    });
   }
 
-  // ---------------------------------------------------------------------
-  // LOCATION HELPER
-  // ---------------------------------------------------------------------
-  Future<String> _buildGpsLocationQuery() async {
-    try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return '';
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return '';
-      }
-
-      final position = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-      );
-      return '&latitude=${position.latitude}&longitude=${position.longitude}';
-    } catch (e) {
-      debugPrint('❌ Location fetch error (service tab): $e');
-      return '';
-    }
+@override
+void didUpdateWidget(covariant ServiceTab oldWidget) {
+  super.didUpdateWidget(oldWidget);
+  if (oldWidget.pincode != widget.pincode || oldWidget.homeId != widget.homeId) {
+    setState(() => _quickBookCounts.clear());
+    _prefetchQuickBookCounts();
   }
-    // Saved pincode irundha adhu; illana (Default home) live GPS.
-  Future<String> _locationQuery() async {
-    final pincode = widget.pincode.trim();
-    if (pincode.isNotEmpty) {
-      return '&pincode=${Uri.encodeQueryComponent(pincode)}';
+  if (oldWidget.homeId != widget.homeId) {
+    _loadedOnce = false;
+    _fetchTickets();
+  }
+}
+
+Future<void> refresh() async {
+  if (!mounted) return;
+  _prefetchQuickBookCounts();
+  await _fetchTickets(silent: true);
+}
+
+// ---------------------------------------------------------------------
+// FETCH TICKETS
+// ---------------------------------------------------------------------
+Future<void> _fetchTickets({bool silent = false}) async {
+  final homeId = widget.homeId;
+  if (homeId == null || homeId.isEmpty) {
+    if (mounted) {
+      setState(() {
+        _tickets = [];
+        _loading = false;
+        _error = null;
+      });
     }
-    return _buildGpsLocationQuery();
+    return;
   }
 
-  // ---------------------------------------------------------------------
-  // FETCH TICKETS
-  // ---------------------------------------------------------------------
-  Future<void> _fetchTickets() async {
+  // Spinner first load-ku mattum. Aprom list appadiye irukkum.
+  final showSpinner = !silent && !_loadedOnce;
+  if (showSpinner) {
     setState(() {
       _loading = true;
       _error = null;
     });
-    try {
-      final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
-      final response = await ApiClient.get(ApiConfig.customerBillingUrl(plainMobile));
+  }
+
+  try {
+    final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final response = await ApiClient.get(
+        ApiConfig.customerBillingUrl(plainMobile, homeId: homeId));
 
       debugPrint('🎫 Service tickets status: ${response.statusCode}');
-      debugPrint('🎫 Service tickets body: ${response.body}');
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -140,30 +177,33 @@ class _ServiceTabState extends State<ServiceTab> {
             setState(() {
               _tickets = tickets;
               _loading = false;
+              _loadedOnce = true;
+              _error = null;
             });
           }
           return;
         }
-        if (mounted) {
+        // Silent-ah irundha pazhaya list-ah azhikkaadha, error mattum ignore
+        if (mounted && !(silent && _loadedOnce)) {
           setState(() {
-            _error = data['message']?.toString() ?? 'Could not load tickets.';
+            _error = data['message']?.toString() ?? AppStrings.couldNotLoadTickets;
             _loading = false;
           });
         }
         return;
       }
 
-      if (mounted) {
+      if (mounted && !(silent && _loadedOnce)) {
         setState(() {
-          _error = 'Could not load tickets (${response.statusCode}).';
+          _error = AppStrings.couldNotLoadTicketsCode(response.statusCode);
           _loading = false;
         });
       }
     } catch (e) {
       debugPrint('❌ Service tickets fetch error: $e');
-      if (mounted) {
+      if (mounted && !(silent && _loadedOnce)) {
         setState(() {
-          _error = 'Network error. Pull down to retry.';
+          _error = AppStrings.networkErrorPullRetry;
           _loading = false;
         });
       }
@@ -176,10 +216,10 @@ class _ServiceTabState extends State<ServiceTab> {
   Future<void> _cancelTicket(String ticketId, String reason) async {
     try {
       final response = await ApiClient.put(ApiConfig.cancelTicketUrl(), body: {
-  'ticketId': ticketId,
-  'customerMobile': ApiConfig.stripCountryCode(widget.mobileNumber),
-  'reason': reason,
-});
+        'ticketId': ticketId,
+        'customerMobile': ApiConfig.stripCountryCode(widget.mobileNumber),
+        'reason': reason,
+      });
 
       debugPrint('🚫 Cancel ticket status: ${response.statusCode}');
       debugPrint('🚫 Cancel ticket body: ${response.body}');
@@ -192,62 +232,23 @@ class _ServiceTabState extends State<ServiceTab> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(ok
-              ? 'Ticket cancelled successfully.'
-              : (data?['message']?.toString() ?? 'Could not cancel ticket (${response.statusCode}).')),
+              ? AppStrings.ticketCancelledOk
+              : (data?['message']?.toString() ?? AppStrings.couldNotCancelTicket(response.statusCode))),
           backgroundColor: ok ? AppColors.success : AppColors.danger,
         ),
       );
 
-      if (ok) _fetchTickets(); // refresh list to reflect new status
+      if (ok) _fetchTickets(silent: true); // refresh list to reflect new status
     } catch (e) {
       debugPrint('❌ Cancel ticket error: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Network error. Please try again.'),
+        SnackBar(
+          content: Text(AppStrings.networkErrorPleaseRetry),
           backgroundColor: AppColors.danger,
         ),
       );
     }
-  }
-
-   void _prefetchQuickBookCounts() async {
-    final locationQuery = await _locationQuery();
-
-    if (locationQuery.isEmpty) {
-      if (mounted) {
-        setState(() {
-          for (final cat in _quickBookCategories) {
-            _quickBookCounts[cat['type'] as String] = 0;
-          }
-        });
-      }
-      return;
-    }
-
-    final futures = _quickBookCategories.map((cat) async {
-      final type = cat['type'] as String;
-      try {
-        final response = await ApiClient.post(
-          '${ApiConfig.homeServicesUrl}'
-          '?serviceType=${Uri.encodeQueryComponent(type)}'
-          '$locationQuery',
-        );
-        if (response.statusCode == 200) {
-          final data = jsonDecode(response.body);
-          if (data['success'] == true && data['data'] != null) {
-            final raw = data['data'];
-            final list = raw is List ? raw : [raw];
-            if (mounted) setState(() => _quickBookCounts[type] = list.length);
-            return;
-          }
-        }
-        if (mounted) setState(() => _quickBookCounts[type] = 0);
-      } catch (_) {
-        if (mounted) setState(() => _quickBookCounts[type] = 0);
-      }
-    });
-    await Future.wait(futures);
   }
 
   // -----------------------------------------------------------------------
@@ -336,7 +337,7 @@ class _ServiceTabState extends State<ServiceTab> {
   }
 
   String _statusLabel(String status) {
-    if (status.isEmpty || status == 'unknown') return 'Status unknown';
+    if (status.isEmpty || status == 'unknown') return AppStrings.statusUnknown;
     return status
         .replaceAll('_', ' ')
         .split(' ')
@@ -344,12 +345,46 @@ class _ServiceTabState extends State<ServiceTab> {
         .join(' ');
   }
 
-  String? _assignedName(Map<String, dynamic> t) {
-    final assigned = t['assignedTo'];
-    if (assigned == null) return null;
-    if (assigned is Map) return assigned['name']?.toString();
-    final s = assigned.toString().trim();
-    return s.isEmpty ? null : s;
+  String? _assignedPhone(Map<String, dynamic> t) {
+    final own = ApiConfig.stripCountryCode(widget.mobileNumber);
+    final v = t['assignedTo'];
+
+    String? raw;
+    if (v is Map) {
+      raw = (v['phone'] ?? v['mobile'] ?? v['contactNumber'])?.toString();
+    } else {
+      raw = v?.toString();
+    }
+
+    final s = raw?.trim();
+    if (s == null || s.isEmpty || s == 'null') return null;
+    if (ApiConfig.stripCountryCode(s) == own) return null;
+    return s;
+  }
+
+  Future<void> _callNumber(String number) async {
+    final cleaned = number.replaceAll(RegExp(r'[^0-9+]'), '');
+    final uri = Uri(scheme: 'tel', path: cleaned);
+    try {
+      final ok = await launchUrl(uri);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Could not open dialer'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('❌ Call launch error: $e');
+    }
+  }
+
+  bool _isJunk(String? s) {
+    if (s == null) return true;
+    final v = s.trim().toLowerCase();
+    const junk = {'', 'n/a', 'na', 'null', 'none', '-', 'default', 'room', 'room default'};
+    return junk.contains(v);
   }
 
   String _serviceLabel(Map<String, dynamic> t) {
@@ -357,17 +392,20 @@ class _ServiceTabState extends State<ServiceTab> {
     if (sd is Map) {
       final product = sd['product']?.toString();
       final brand = sd['brand']?.toString();
-      if (product != null && product.isNotEmpty) {
-        return (brand != null && brand.isNotEmpty && brand.toUpperCase() != 'N/A')
-            ? '$brand $product'
-            : product;
+      if (!_isJunk(product)) {
+        return !_isJunk(brand) ? '$brand $product' : product!;
       }
       final desc = sd['description']?.toString();
-      if (desc != null && desc.isNotEmpty) return desc;
+      if (!_isJunk(desc)) {
+        // "Voltas Water Dispenser — Out of warranty. Room: Default."
+        // -> "Voltas Water Dispenser"
+        final name = desc!.split('—').first.split(' - ').first.trim();
+        if (!_isJunk(name)) return name;
+      }
     }
     final billingProduct = t['billing'] is Map ? t['billing']['productName']?.toString() : null;
-    if (billingProduct != null && billingProduct.isNotEmpty) return billingProduct;
-    return 'Service request';
+    if (!_isJunk(billingProduct)) return billingProduct!;
+    return AppStrings.serviceRequest;
   }
 
   String? _formattedDate(Map<String, dynamic> t) {
@@ -419,7 +457,7 @@ class _ServiceTabState extends State<ServiceTab> {
     }
 
     final lines = <_BillLine>[
-      if (laborCharge > 0) _BillLine('Labour Charge', laborCharge),
+      if (laborCharge > 0) _BillLine(AppStrings.labourCharge, laborCharge),
       ...partLines,
     ];
 
@@ -475,14 +513,14 @@ class _ServiceTabState extends State<ServiceTab> {
                         color: AppColors.primary.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: const Icon(Icons.receipt_long_rounded, color: AppColors.primary, size: 20),
+                      child: Icon(Icons.receipt_long_rounded, color: AppColors.primary, size: 20),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Invoice',
+                          Text(AppStrings.invoice,
                               style: TextStyle(
                                   color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w700)),
                           if (ticketId != null && ticketId.isNotEmpty)
@@ -496,7 +534,7 @@ class _ServiceTabState extends State<ServiceTab> {
                 if (bill.productName != null && bill.productName!.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(bill.productName!,
-                      style: const TextStyle(
+                      style: TextStyle(
                           color: AppColors.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w600)),
                 ],
                 const SizedBox(height: 14),
@@ -505,7 +543,7 @@ class _ServiceTabState extends State<ServiceTab> {
                 if (bill.lines.isEmpty)
                   const Padding(
                     padding: EdgeInsets.only(bottom: 10),
-                    child: Text('No itemized breakdown available.', style: AppText.caption),
+                    child: Text(AppStrings.noItemizedBreakdown, style: AppText.caption),
                   ),
                 ...bill.lines.map((l) => Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -513,10 +551,10 @@ class _ServiceTabState extends State<ServiceTab> {
                         children: [
                           Expanded(
                             child: Text(l.label,
-                                style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                                style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
                           ),
                           Text(money(l.amount),
-                              style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                              style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
                         ],
                       ),
                     )),
@@ -525,18 +563,18 @@ class _ServiceTabState extends State<ServiceTab> {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    const Text('Subtotal', style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                    Text(AppStrings.subtotal, style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
                     const Spacer(),
-                    Text(money(bill.subtotal), style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                    Text(money(bill.subtotal), style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
                   ],
                 ),
                 const SizedBox(height: 6),
                 Row(
                   children: [
-                    Text('GST (${bill.gstPercent % 1 == 0 ? bill.gstPercent.toStringAsFixed(0) : bill.gstPercent}%)',
-                        style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                    Text(AppStrings.gstLabel((bill.gstPercent % 1 == 0 ? bill.gstPercent.toStringAsFixed(0) : bill.gstPercent).toString()),
+                        style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
                     const Spacer(),
-                    Text(money(bill.gstAmount), style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                    Text(money(bill.gstAmount), style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -544,21 +582,21 @@ class _ServiceTabState extends State<ServiceTab> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    const Text('Total',
+                    Text(AppStrings.total,
                         style: TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w700)),
                     const Spacer(),
                     Text(money(bill.total),
-                        style: const TextStyle(color: AppColors.primary, fontSize: 17, fontWeight: FontWeight.w800)),
+                        style: TextStyle(color: AppColors.primary, fontSize: 17, fontWeight: FontWeight.w800)),
                   ],
                 ),
                 if (bill.warrantyDays != null) ...[
                   const SizedBox(height: 14),
                   Row(
                     children: [
-                      const Icon(Icons.verified_user_outlined, size: 13, color: AppColors.textMuted),
+                      Icon(Icons.verified_user_outlined, size: 13, color: AppColors.textMuted),
                       const SizedBox(width: 5),
                       Expanded(
-                        child: Text('${bill.warrantyDays} days warranty on this service', style: AppText.caption),
+                        child: Text(AppStrings.warrantyOnService(bill.warrantyDays), style: AppText.caption),
                       ),
                     ],
                   ),
@@ -572,7 +610,7 @@ class _ServiceTabState extends State<ServiceTab> {
                   alignment: Alignment.centerRight,
                   child: TextButton(
                     onPressed: () => Navigator.of(ctx).pop(),
-                    child: const Text('Close', style: TextStyle(color: AppColors.primary)),
+                    child: Text(AppStrings.close, style: TextStyle(color: AppColors.primary)),
                   ),
                 ),
               ],
@@ -613,12 +651,7 @@ class _ServiceTabState extends State<ServiceTab> {
     if (ticketId == null || ticketId.isEmpty) return;
 
     final reasonController = TextEditingController();
-    const quickReasons = [
-      'Found a local technician',
-      'Changed my mind',
-      'Price too high',
-      'Taking too long',
-    ];
+    const quickReasons = AppStrings.quickReasonList;
     String? selectedQuickReason;
 
     showModalBottomSheet(
@@ -629,9 +662,9 @@ class _ServiceTabState extends State<ServiceTab> {
         builder: (ctx, setSheetState) => Padding(
           padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
           child: Container(
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: AppColors.cardBg,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
             ),
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
             child: Column(
@@ -661,17 +694,17 @@ class _ServiceTabState extends State<ServiceTab> {
                         color: AppColors.danger.withValues(alpha: 0.12),
                         shape: BoxShape.circle,
                       ),
-                      child: const Icon(Icons.cancel_rounded, color: AppColors.danger, size: 20),
+                      child: Icon(Icons.cancel_rounded, color: AppColors.danger, size: 20),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Cancel this ticket?',
+                          Text(AppStrings.cancelThisTicket,
                               style: TextStyle(
                                   color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w700)),
-                          Text('Ticket #$ticketId', style: AppText.caption),
+                          Text(AppStrings.ticketNumber(ticketId), style: AppText.caption),
                         ],
                       ),
                     ),
@@ -680,7 +713,7 @@ class _ServiceTabState extends State<ServiceTab> {
                 const SizedBox(height: 20),
 
                 // ---- Quick reason chips ----
-                const Text('Quick reasons',
+                Text(AppStrings.quickReasons,
                     style: TextStyle(
                         color: AppColors.textSecondary, fontSize: 12.5, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 8),
@@ -718,7 +751,7 @@ class _ServiceTabState extends State<ServiceTab> {
                 const SizedBox(height: 16),
 
                 // ---- Custom reason field ----
-                const Text('Or type your own reason',
+                Text(AppStrings.orTypeYourOwnReason,
                     style: TextStyle(
                         color: AppColors.textSecondary, fontSize: 12.5, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 8),
@@ -726,9 +759,9 @@ class _ServiceTabState extends State<ServiceTab> {
                   controller: reasonController,
                   maxLines: 3,
                   onChanged: (_) => setSheetState(() => selectedQuickReason = null),
-                  style: const TextStyle(color: AppColors.textPrimary, fontSize: 13.5),
+                  style: TextStyle(color: AppColors.textPrimary, fontSize: 13.5),
                   decoration: InputDecoration(
-                    hintText: "Tell us why you're cancelling...",
+                    hintText: AppStrings.tellUsWhy,
                     hintStyle: AppText.faintCaption,
                     filled: true,
                     fillColor: AppColors.scaffoldBg,
@@ -743,17 +776,17 @@ class _ServiceTabState extends State<ServiceTab> {
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: AppColors.primary),
+                      borderSide: BorderSide(color: AppColors.primary),
                     ),
                   ),
                 ),
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    const Icon(Icons.info_outline_rounded, size: 13, color: AppColors.textMuted),
+                    Icon(Icons.info_outline_rounded, size: 13, color: AppColors.textMuted),
                     const SizedBox(width: 5),
                     Expanded(
-                      child: Text('Your assigned technician will be notified once cancelled.',
+                      child: Text(AppStrings.technicianWillBeNotified,
                           style: AppText.caption),
                     ),
                   ],
@@ -768,11 +801,11 @@ class _ServiceTabState extends State<ServiceTab> {
                         onPressed: () => Navigator.of(ctx).pop(),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: AppColors.textSecondary,
-                          side: const BorderSide(color: AppColors.borderSubtle),
+                          side: BorderSide(color: AppColors.borderSubtle),
                           padding: const EdgeInsets.symmetric(vertical: 13),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
-                        child: const Text('Keep ticket', style: TextStyle(fontWeight: FontWeight.w600)),
+                        child: const Text(AppStrings.keepTicket, style: TextStyle(fontWeight: FontWeight.w600)),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -782,7 +815,7 @@ class _ServiceTabState extends State<ServiceTab> {
                           final reason = reasonController.text.trim();
                           if (reason.isEmpty) {
                             ScaffoldMessenger.of(ctx).showSnackBar(
-                              const SnackBar(content: Text('Please add a reason to cancel.')),
+                              const SnackBar(content: Text(AppStrings.pleaseAddReason)),
                             );
                             return;
                           }
@@ -791,12 +824,12 @@ class _ServiceTabState extends State<ServiceTab> {
                         },
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppColors.danger,
-                          foregroundColor: Colors.white,
+                          foregroundColor: AppColors.textPrimary,
                           elevation: 0,
                           padding: const EdgeInsets.symmetric(vertical: 13),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
-                        child: const Text('Confirm cancel', style: TextStyle(fontWeight: FontWeight.w600)),
+                        child: const Text(AppStrings.confirmCancel, style: TextStyle(fontWeight: FontWeight.w600)),
                       ),
                     ),
                   ],
@@ -807,130 +840,6 @@ class _ServiceTabState extends State<ServiceTab> {
         ),
       ),
     );
-  }
-
-  // -----------------------------------------------------------------------
-  // Quick Book helpers (unchanged from before)
-  // -----------------------------------------------------------------------
-  Future<void> _callNumber(String? phone) async {
-    if (phone == null || phone.isEmpty) return;
-    try {
-      await launchUrl(Uri(scheme: 'tel', path: phone));
-    } catch (_) {}
-  }
-
-  Future<void> _openMapDirections(String? address) async {
-    if (address == null || address.isEmpty) return;
-    final query = Uri.encodeComponent(address);
-    try {
-      await launchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=$query'), mode: LaunchMode.externalApplication);
-    } catch (_) {}
-  }
-
-  void _openQuickBookSheet(Map<String, dynamic> category) {
-    final type = category['type'] as String;
-    final label = category['label'] as String;
-    final providersFuture = _fetchProvidersFor(type);
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.cardBg,
-      isScrollControlled: true,
-      shape: AppDecor.sheetShape,
-      builder: (sheetContext) {
-        return FutureBuilder<List<Map<String, dynamic>>>(
-          future: providersFuture,
-          builder: (context, snapshot) {
-            final loading = snapshot.connectionState == ConnectionState.waiting;
-            final providers = snapshot.data ?? [];
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: AppText.dialogTitle),
-                  const SizedBox(height: 4),
-                  Text(
-  widget.pincode.trim().isNotEmpty
-      ? 'Near pincode ${widget.pincode}'
-      : 'Near your current location',
-  style: AppText.caption,
-),
-                  const SizedBox(height: 16),
-                  if (loading)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 30),
-                      child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
-                    )
-                  else if (providers.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 20),
-                      child: Text('No service providers found nearby.', style: AppText.faintCaption),
-                    )
-                  else
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.55),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: providers.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
-                        itemBuilder: (context, i) {
-                          final s = providers[i];
-                          final phone = s['phone']?.toString();
-                          final address = s['address']?.toString();
-                          final ratingRaw = s['rating'];
-                          final rating = ratingRaw != null && ratingRaw.toString() != 'N/A'
-                              ? double.tryParse(ratingRaw.toString())
-                              : null;
-                          return ServiceProviderCard(
-                            name: s['name']?.toString() ?? 'Not available',
-                            address: address,
-                            phone: phone,
-                            rating: rating,
-                            onCall: (phone != null && phone.isNotEmpty && phone != 'N/A') ? () => _callNumber(phone) : null,
-                            onDirections: (address != null && address.isNotEmpty && address != 'Address not available')
-                                ? () => _openMapDirections(address)
-                                : null,
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Future<List<Map<String, dynamic>>> _fetchProvidersFor(String serviceType) async {
-    try {
-            final locationQuery = await _locationQuery();
-      if (locationQuery.isEmpty) return [];
-
-      final response = await ApiClient.post(
-        '${ApiConfig.homeServicesUrl}'
-        '?serviceType=${Uri.encodeQueryComponent(serviceType)}'
-        '$locationQuery',
-      );
-
-debugPrint('🔧 Quick book sheet ($serviceType) status: ${response.statusCode}');
-debugPrint('🔧 Quick book sheet ($serviceType) body: ${response.body}');
-
-if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true && data['data'] != null) {
-          final raw = data['data'];
-          final list = raw is List ? raw : [raw];
-          return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-        }
-      }
-    } catch (e) {
-      debugPrint('❌ Quick book fetch error: $e');
-    }
-    return [];
   }
 
   // -----------------------------------------------------------------
@@ -954,27 +863,33 @@ if (response.statusCode == 200) {
               child: RefreshIndicator(
                 color: AppColors.primary,
                 backgroundColor: AppColors.cardBg,
-                onRefresh: _fetchTickets,
+                onRefresh: refresh,
                 child: _loading
-                    ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          const SizedBox(height: 120),
+                          Center(child: CircularProgressIndicator(color: AppColors.primary)),
+                        ],
+                      )
                     : ListView(
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
                         children: [
                           if (_error != null) ...[
                             const SizedBox(height: 40),
-                            const Icon(Icons.wifi_off_rounded, color: AppColors.textFaint, size: 36),
+                            Icon(Icons.wifi_off_rounded, color: AppColors.textFaint, size: 36),
                             const SizedBox(height: 12),
                             Text(_error!, textAlign: TextAlign.center, style: AppText.caption),
                             const SizedBox(height: 40),
                           ] else if (_filteredTickets.isEmpty) ...[
                             const SizedBox(height: 30),
-                            const Icon(Icons.receipt_long_rounded, color: AppColors.textFaint, size: 36),
+                            Icon(Icons.receipt_long_rounded, color: AppColors.textFaint, size: 36),
                             const SizedBox(height: 12),
                             Text(
                               _tickets.isEmpty
-                                  ? 'No tickets yet.\nBook a repair from any appliance to see it here.'
-                                  : 'No tickets match this filter.',
+                                  ? AppStrings.noTicketsYet
+                                  : AppStrings.noTicketsMatchFilter,
                               textAlign: TextAlign.center,
                               style: AppText.faintCaption,
                             ),
@@ -986,7 +901,9 @@ if (response.statusCode == 200) {
                                 )),
                           ],
                           const SizedBox(height: 12),
-                          _sectionHeader('⚡ QUICK BOOK'),
+                          _buildApplianceServices(),
+                          const SizedBox(height: 24),
+                          _sectionHeader(AppStrings.quickBook),
                           const SizedBox(height: 10),
                           _buildQuickBookGrid(),
                         ],
@@ -999,6 +916,63 @@ if (response.statusCode == 200) {
     );
   }
 
+  // ---------- Appliance & Gadget Services (same cards as Devices tab) ----------
+  Widget _buildApplianceServices() {
+    return ValueListenableBuilder<List<Map<String, dynamic>>>(
+      valueListenable: ApplianceServicesLoader.groups,
+      builder: (context, groups, _) {
+        if (groups.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Appliance & Gadget Services', style: AppText.lightSectionTitle),
+            const SizedBox(height: 4),
+            const Text('Doorstep diagnosis & expert repair', style: AppText.lightCaption),
+            const SizedBox(height: 12),
+            ServiceGroupGrid(groups: groups, compact: true, onTap: _openServiceGroup),
+          ],
+        );
+      },
+    );
+  }
+
+  // Tap on a card -> list of ALL services in that group
+  void _openServiceGroup(Map<String, dynamic> g) {
+    showServiceGroupSheet(
+      context,
+      group: g,
+      onSelect: _openApplianceService,
+      onScan: _requestScan,
+    );
+  }
+
+  // Tap on an appliance -> nearby service providers
+  void _openApplianceService(String name) {
+    showDeviceServiceSheet(
+      context,
+      DeviceEntry(
+        homeId: widget.homeId,
+        homeAddress: widget.address,
+        pincode: widget.pincode,
+        roomKey: 'default',
+        roomName: 'Default',
+        raw: {'product': name, 'brand': ''},
+        latitude: _searchLat,
+        longitude: _searchLng,
+      ),
+      mobileNumber: widget.mobileNumber,
+      name: widget.name,
+    );
+  }
+
+  void _requestScan() {
+    widget.onScanTap?.call(
+      homeId: widget.homeId,
+      address: widget.address,
+      pincode: widget.pincode,
+    );
+  }
+
   Widget _buildHeader() {
     final city = widget.address.split(',').first.trim();
     return Row(
@@ -1008,9 +982,9 @@ if (response.statusCode == 200) {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Service', style: TextStyle(color: AppColors.textPrimary, fontSize: 20, fontWeight: FontWeight.bold)),
+              Text(AppStrings.service, style: TextStyle(color: AppColors.textPrimary, fontSize: 20, fontWeight: FontWeight.bold)),
               const SizedBox(height: 2),
-              Text('$city · ${_tickets.length} ticket${_tickets.length == 1 ? '' : 's'}', style: AppText.caption),
+              Text(AppStrings.ticketsSummary(city, _tickets.length), style: AppText.caption),
             ],
           ),
         ),
@@ -1025,24 +999,30 @@ if (response.statusCode == 200) {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: _filterOptions.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
           final option = _filterOptions[index];
           final isSelected = _selectedFilter == option['key'];
-          return ChoiceChip(
-            label: Text(option['label']!),
-            selected: isSelected,
-            onSelected: (_) => setState(() => _selectedFilter = option['key']!),
-            backgroundColor: AppColors.cardBg,
-            selectedColor: AppColors.primary.withValues(alpha: 0.15),
-            labelStyle: TextStyle(
-              color: isSelected ? AppColors.primary : AppColors.textSecondary,
-              fontSize: 12.5,
-              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+          return InkWell(
+            onTap: () => setState(() => _selectedFilter = option['key']!),
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: isSelected ? AppColors.primary : AppColors.cardBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: isSelected ? AppColors.primary : AppColors.borderMuted),
+              ),
+              child: Text(
+                option['label']!,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: isSelected ? AppColors.onPrimary : AppColors.textSecondary,
+                ),
+              ),
             ),
-            side: BorderSide(color: isSelected ? AppColors.primary : AppColors.borderSubtle),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            showCheckmark: false,
           );
         },
       ),
@@ -1050,14 +1030,14 @@ if (response.statusCode == 200) {
   }
 
   Widget _sectionHeader(String title) {
-    return Text(title, style: const TextStyle(color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8));
+    return Text(title, style: TextStyle(color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8));
   }
 
   Widget _ticketCard(Map<String, dynamic> t) {
     final status = _statusOf(t);
     final color = _statusColor(status);
     final ticketId = t['ticketId']?.toString();
-    final assigned = _assignedName(t);
+    final phone = _assignedPhone(t);
     final serviceLabel = _serviceLabel(t);
     final date = _formattedDate(t);
     final bill = _billFor(t);
@@ -1083,11 +1063,11 @@ if (response.statusCode == 200) {
                   children: [
                     Text(
                       serviceLabel,
-                      style: const TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w600),
+                      style: TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w600),
                     ),
                     if (ticketId != null && ticketId.isNotEmpty) ...[
                       const SizedBox(height: 3),
-                      Text('Ticket #$ticketId', style: AppText.caption),
+                      Text(AppStrings.ticketNumber(ticketId), style: AppText.caption),
                     ],
                   ],
                 ),
@@ -1109,18 +1089,37 @@ if (response.statusCode == 200) {
               ),
             ],
           ),
-          if (assigned != null || date != null) ...[
+          if (phone != null || date != null) ...[
             const SizedBox(height: 10),
             Row(
               children: [
-                if (assigned != null) ...[
-                  const Icon(Icons.person_outline_rounded, size: 14, color: AppColors.textMuted),
-                  const SizedBox(width: 5),
-                  Flexible(child: Text(assigned, style: AppText.caption, overflow: TextOverflow.ellipsis)),
-                ],
-                if (assigned != null && date != null) const SizedBox(width: 14),
+                if (phone != null)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => _callNumber(phone),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.call_rounded, size: 14, color: AppColors.primary),
+                          const SizedBox(width: 5),
+                          Text(
+                            phone,
+                            style: TextStyle(
+                              color: AppColors.primary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              decoration: TextDecoration.underline,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (phone != null && date != null) const SizedBox(width: 14),
                 if (date != null) ...[
-                  const Icon(Icons.event_rounded, size: 14, color: AppColors.textMuted),
+                  Icon(Icons.event_rounded, size: 14, color: AppColors.textMuted),
                   const SizedBox(width: 5),
                   Text(date, style: AppText.caption),
                 ],
@@ -1143,15 +1142,15 @@ if (response.statusCode == 200) {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Text('Total',
+                          Text(AppStrings.total,
                               style: TextStyle(
                                   color: AppColors.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w700)),
                           const SizedBox(width: 5),
-                          const Icon(Icons.receipt_long_rounded, size: 14, color: AppColors.textMuted),
+                          Icon(Icons.receipt_long_rounded, size: 14, color: AppColors.textMuted),
                           const SizedBox(width: 6),
                           Text(
                             '₹${bill.total.toStringAsFixed(bill.total % 1 == 0 ? 0 : 2)}',
-                            style: const TextStyle(
+                            style: TextStyle(
                                 color: AppColors.primary, fontSize: 14.5, fontWeight: FontWeight.w700),
                           ),
                         ],
@@ -1172,10 +1171,10 @@ if (response.statusCode == 200) {
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
-                        children: const [
+                        children: [
                           Icon(Icons.close_rounded, size: 13, color: AppColors.danger),
-                          SizedBox(width: 4),
-                          Text('Cancel',
+                          const SizedBox(width: 4),
+                          Text(AppStrings.cancel,
                               style: TextStyle(
                                   color: AppColors.danger, fontSize: 12, fontWeight: FontWeight.w700)),
                         ],
@@ -1190,7 +1189,12 @@ if (response.statusCode == 200) {
     );
   }
 
+  // ---------------------------------------------------------------------
+  // QUICK BOOK GRID — same categories + same sheet as Home tab.
+  // ---------------------------------------------------------------------
   Widget _buildQuickBookGrid() {
+    final categories = HomeServices.categories;
+
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
@@ -1200,13 +1204,20 @@ if (response.statusCode == 200) {
         crossAxisSpacing: 10,
         childAspectRatio: 2.2,
       ),
-      itemCount: _quickBookCategories.length,
+      itemCount: categories.length,
       itemBuilder: (context, i) {
-        final cat = _quickBookCategories[i];
+        final cat = categories[i];
         final type = cat['type'] as String;
         final count = _quickBookCounts[type];
+        final color = cat['color'] as Color;
         return InkWell(
-          onTap: () => _openQuickBookSheet(cat),
+          onTap: () => HomeServices.openSheet(
+            context,
+            cat,
+            widget.pincode,
+            latitude: _searchLat,
+            longitude: _searchLng,
+          ),
           borderRadius: BorderRadius.circular(14),
           child: Container(
             padding: const EdgeInsets.all(12),
@@ -1214,22 +1225,31 @@ if (response.statusCode == 200) {
             child: Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(color: AppColors.primarySoft, borderRadius: BorderRadius.circular(10)),
-                  child: Icon(cat['icon'] as IconData, color: AppColors.primary, size: 18),
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(cat['icon'] as IconData, color: color, size: 22),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Text(cat['label'] as String,
-                          maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: AppColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              color: AppColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w600)),
                       const SizedBox(height: 2),
-                      Text(count == null ? '...' : '$count available now',
-                          maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: AppColors.success, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                      Text(count == null ? '...' : AppStrings.availableNow(count),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              color: AppColors.success, fontSize: 10.5, fontWeight: FontWeight.w600)),
                     ],
                   ),
                 ),

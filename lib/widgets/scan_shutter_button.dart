@@ -107,18 +107,18 @@ class _ScanShutterButtonState extends State<ScanShutterButton>
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
                             colors: [
-                              Colors.white,
-                              AppColors.primary.withOpacity(0.85),
-                            ],
+  Colors.white,
+  AppColors.primary.withOpacity(0.85),
+],
                           ),
                         ),
                         child: widget.busy
-                            ? const Padding(
+                            ? Padding(
                                 padding: EdgeInsets.all(18),
                                 child: CircularProgressIndicator(
-                                  strokeWidth: 2.5,
-                                  color: Colors.white,
-                                ),
+  strokeWidth: 2.5,
+  color: Colors.white,
+),
                               )
                             : const Icon(
                                 Icons.document_scanner_rounded,
@@ -135,13 +135,13 @@ class _ScanShutterButtonState extends State<ScanShutterButton>
         ),
         const SizedBox(height: 8),
         Text(
-          widget.busy ? 'Capturing…' : 'Tap to scan',
+          widget.busy ? 'Capturing…' : '',
           style: const TextStyle(
-            color: Colors.white,
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
-            letterSpacing: 0.6,
-          ),
+  color: Colors.white,
+  fontSize: 13,
+  fontWeight: FontWeight.w500,
+  letterSpacing: 0.6,
+),
         ),
       ],
     );

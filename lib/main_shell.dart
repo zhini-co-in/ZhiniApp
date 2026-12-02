@@ -6,6 +6,10 @@ import 'service_tab.dart';
 import 'profile_tab.dart';
 import 'scan_tab.dart';
 import 'theme/app_theme.dart';
+import 'theme/app_type.dart';
+import 'package:hive_ce_flutter/hive_ce_flutter.dart';
+import 'models/home_model.dart';
+import 'theme/theme_controller.dart';
 
 class MainShell extends StatefulWidget {
   final String mobileNumber;
@@ -37,6 +41,7 @@ class _Slot {
 
 class _MainShellState extends State<MainShell> {
   final _homeTabKey = GlobalKey<HomeTabState>();
+  final _serviceTabKey = GlobalKey<ServiceTabState>();
   late String _name = widget.name;
   int _currentIndex = _Slot.home;
 
@@ -53,6 +58,7 @@ class _MainShellState extends State<MainShell> {
   String? _selectedHomeId;
   String _selectedAddress = '';
   String _selectedPincode = '';
+  String? _newHomeIdToSelect;
 
   @override
   void initState() {
@@ -66,7 +72,19 @@ class _MainShellState extends State<MainShell> {
     _selectedAddress = widget.address;
     _selectedPincode = widget.pincode;
 
-    _hasHome = false;
+    _hasHome = _hasRegisteredHomeInCache();
+  }
+
+  bool _hasRegisteredHomeInCache() {
+    try {
+      final box = Hive.box<HomeModel>('homes');
+      return box.values.any((h) {
+        final addr = h.toMap()['address']?.toString().trim().toLowerCase() ?? '';
+        return addr.isNotEmpty && addr != 'default';
+      });
+    } catch (_) {
+      return false;
+    }
   }
 
   void _switchTab(int index) {
@@ -80,7 +98,12 @@ class _MainShellState extends State<MainShell> {
     setState(() => _currentIndex = index);
 
     if (switchingToHome) {
-      _homeTabKey.currentState?.refresh();
+      final sel = _newHomeIdToSelect;
+      _newHomeIdToSelect = null;
+      _homeTabKey.currentState?.refresh(selectHomeId: sel);
+    }
+    if (index == _Slot.service) {
+      _serviceTabKey.currentState?.refresh();
     }
   }
 
@@ -94,12 +117,15 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
-  // HomeTab tells us which home is selected. No setState needed — we only
-  // read these values when the Scan button is tapped.
+  // HomeTab tells us which home is selected.
   void _onSelectedHomeChanged(String? homeId, String address, String pincode) {
+    final changed = _selectedHomeId != homeId ||
+        _selectedAddress != address ||
+        _selectedPincode != pincode;
     _selectedHomeId = homeId;
     _selectedAddress = address;
     _selectedPincode = pincode;
+    if (changed && mounted) setState(() {});
   }
 
   void _goToScan({
@@ -118,33 +144,51 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
+  // Theme maarum bodhu (light/dark) full shell rebuild aagum.
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: ThemeController.notifier,
+      builder: (context, _, __) => _buildShell(context),
+    );
+  }
+
+  Widget _buildShell(BuildContext context) {
     final homeTab = HomeTab(
       key: _homeTabKey,
       mobileNumber: widget.mobileNumber,
       address: widget.address,
       pincode: widget.pincode,
       name: _name,
+      onNameChanged: (newName) => setState(() => _name = newName),
       onScanTap: _goToScan,
       onProfileTap: () => _switchTab(_Slot.profile),
       onHomeStatusChanged: _onHomeStatusChanged,
       onSelectedHomeChanged: _onSelectedHomeChanged,
+      onOpenDevices: (_) => _switchTab(_Slot.devices),
+      onOpenServices: () => _switchTab(_Slot.service),
     );
+
+    final tabAddress = _selectedAddress.isNotEmpty ? _selectedAddress : widget.address;
+    final tabPincode = _selectedPincode.isNotEmpty ? _selectedPincode : widget.pincode;
 
     final devicesTab = DevicesTab(
-      mobileNumber: widget.mobileNumber,
-      address: widget.address,
-      pincode: widget.pincode,
-      name: _name,
-      onScanTap: _goToScan,
-    );
+  mobileNumber: widget.mobileNumber,
+  address: tabAddress,
+  pincode: tabPincode,
+  name: _name,
+  homeId: _selectedHomeId, // NEW
+  onScanTap: _goToScan,
+);
 
     final serviceTab = ServiceTab(
+      key: _serviceTabKey,
       mobileNumber: widget.mobileNumber,
-      address: widget.address,
-      pincode: widget.pincode,
+      address: tabAddress,
+      pincode: tabPincode,
       name: _name,
+      homeId: _selectedHomeId,
+      onScanTap: _goToScan,
     );
 
     final profileTab = ProfileTab(
@@ -152,6 +196,7 @@ class _MainShellState extends State<MainShell> {
       address: widget.address,
       pincode: widget.pincode,
       name: _name,
+      selectedHomeId: _selectedHomeId,
       onScanTap: _goToScan,
       onNameChanged: (newName) => setState(() => _name = newName),
     );
@@ -166,7 +211,9 @@ class _MainShellState extends State<MainShell> {
             homeId: _scanHomeId,
             onBack: () => _switchTab(_Slot.home),
             onHomeCreated: (newId) {
-              setState(() => _scanHomeId = newId);
+              // setState / _scanHomeId maathaadheenga. Maathina ScanTab key maari
+              // rebuild aagi, save aagura nerathula state poiduum.
+              _newHomeIdToSelect = newId;
             },
             initialRoom: null,
             lockRoom: false,
@@ -175,7 +222,7 @@ class _MainShellState extends State<MainShell> {
         : const SizedBox.shrink();
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0A1628),
+      backgroundColor: AppColors.scaffoldBg,
       body: IndexedStack(
         index: _currentIndex,
         children: [
@@ -190,59 +237,67 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // BOTTOM NAV — outline icons, 24px icon, 12px label, 64px bar
+  // (+ system safe-area only; no extra empty space)
+  // ─────────────────────────────────────────────────────────────
   Widget _buildBottomNavBar() {
-    final items = <Widget>[
-      _navItem(icon: Icons.home_rounded, label: 'Home', slot: _Slot.home),
-      if (_hasHome)
-        _navItem(icon: Icons.devices_other_rounded, label: 'Devices', slot: _Slot.devices),
-      _scanButton(),
-      if (_hasHome)
-        _navItem(icon: Icons.build_rounded, label: 'Service', slot: _Slot.service),
-      _navItem(icon: Icons.person_rounded, label: 'Profile', slot: _Slot.profile),
-    ];
-
     return Container(
       decoration: BoxDecoration(
         color: AppColors.cardBg,
-        border: Border(top: BorderSide(color: AppColors.borderSubtle, width: 1)),
+        border: Border(top: BorderSide(color: AppColors.borderSubtle)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, -2),
+          ),
+        ],
       ),
       child: SafeArea(
-        child: SizedBox(
-          height: 62,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: items,
+        top: false,
+        child: MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(
+              MediaQuery.of(context).textScaler.scale(1.0).clamp(1.0, 1.16),
+            ),
+          ),
+          child: SizedBox(
+            height: 64,
+            child: Row(
+              children: [
+                _navItem(icon: Icons.home_outlined, label: 'Home', slot: _Slot.home),
+                if (_hasHome)
+                  _navItem(icon: Icons.devices_other_outlined, label: 'Devices', slot: _Slot.devices),
+                if (_hasHome)
+                  _navItem(icon: Icons.work_outline_rounded, label: 'Services', slot: _Slot.service), // briefcase
+                _navItem(icon: Icons.person_outline_rounded, label: 'Profile', slot: _Slot.profile),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _navItem({
-    required IconData icon,
-    required String label,
-    required int slot,
-  }) {
+  // Each tab takes equal width (Expanded) so icons are evenly aligned.
+  Widget _navItem({required IconData icon, required String label, required int slot}) {
     final selected = _currentIndex == slot;
-    final color = selected ? AppColors.primary : AppColors.textMuted;
+    final color = selected ? AppColors.primary : AppColors.textFaint;
 
-    return InkWell(
-      onTap: () => _switchTab(slot),
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+    return Expanded(
+      child: InkWell(
+        onTap: () => _switchTab(slot),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 22, color: color),
-            const SizedBox(height: 3),
+            Icon(icon, size: 24, color: color),
+            const SizedBox(height: AppSpace.xs),
             Text(
               label,
-              style: TextStyle(
-                fontSize: 10.5,
-                color: color,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-              ),
+              maxLines: 1,
+              style: (selected ? AppType.navActive : AppType.navInactive)
+                  .copyWith(color: color),
             ),
           ],
         ),
@@ -250,29 +305,46 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  // Center Scan button — uses the home SELECTED in HomeTab (not the
-  // login-time widget.homeId).
-  Widget _scanButton() {
-    final selected = _currentIndex == _Slot.scan;
-    return InkWell(
+  Widget _addDeviceButton() {
+    return GestureDetector(
       onTap: () => _goToScan(
         homeId: _selectedHomeId ?? widget.homeId,
         address: _selectedAddress.isNotEmpty ? _selectedAddress : widget.address,
         pincode: _selectedPincode.isNotEmpty ? _selectedPincode : widget.pincode,
       ),
-      borderRadius: BorderRadius.circular(30),
-      child: Container(
-        width: 46,
-        height: 46,
-        margin: const EdgeInsets.only(bottom: 4),
-        decoration: BoxDecoration(
-          color: selected ? AppColors.primary : AppColors.primary.withValues(alpha: 0.9),
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(color: AppColors.primary.withValues(alpha: 0.4), blurRadius: 10, offset: const Offset(0, 4)),
+      child: SizedBox(
+        width: 64,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: AppColors.primary,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.35),
+                    blurRadius: 10,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: Icon(Icons.add_rounded, color: AppColors.onPrimary, size: 26),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              'Add Device',
+              style: TextStyle(
+                fontSize: 9.5,
+                color: AppColors.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ],
         ),
-        child: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white, size: 22),
       ),
     );
   }

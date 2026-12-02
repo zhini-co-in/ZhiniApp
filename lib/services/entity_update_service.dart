@@ -1,48 +1,59 @@
-// lib/services/entity_update_service.dart
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import '../constants/api_config.dart';
 import 'api_client.dart';
 
 class EntityUpdateService {
-  /// Backend-ல எந்த field(s) குடுக்கிறீங்களோ, அது மட்டும் update ஆகும்.
-  /// homeId → address/pincode/name/mobile, deviceId → product/brand/warranty,
-  /// roomId → roomName.
+  /// Backend needs homeId always. Only the fields you pass get updated.
   static Future<Map<String, dynamic>> update({
-    String? homeId,
+    required String? homeId,
     String? name,
     String? mobile,
     String? deviceId,
     String? roomId,
     String? address,
+    String? homeName,
     String? pincode,
+    double? latitude,
+    double? longitude,
     String? product,
     String? brand,
     String? roomName,
     String? warranty,
+    String? modelNumber,
+    String? serialNumber,
+    String? purchasedShopName,
+    String? shopWarranty,
   }) async {
-    // homeId / deviceId / roomId — onnu aavadhu venum
-    if (homeId == null && deviceId == null && roomId == null) {
-      return {'success': false, 'message': 'homeId, deviceId or roomId is required'};
+    if (homeId == null || homeId.isEmpty) {
+      return {'success': false, 'message': 'homeId is required'};
     }
 
     final body = <String, dynamic>{
-      'homeId': ?homeId,
+      'homeId': homeId,
       'name': ?name,
       'mobile': ?mobile,
       'deviceId': ?deviceId,
       'roomId': ?roomId,
       'address': ?address,
+      'homeName': ?homeName,
       'pincode': ?pincode,
+      'latitude': ?latitude,
+      'longitude': ?longitude,
       'product': ?product,
       'brand': ?brand,
       'roomName': ?roomName,
       'warranty': ?warranty,
+      'modelNumber': ?modelNumber,
+      'serialNumber': ?serialNumber,
+      'purchasedShopName': ?purchasedShopName,
+      'shopWarranty': ?shopWarranty,
     };
 
     try {
-      // ✅ ApiClient.put → x-auth-token + x-device-id + Content-Type automatic
-      final response = await ApiClient.put(ApiConfig.updateEntityUrl, body: body);
+      final http.Response response =
+          await ApiClient.put(ApiConfig.updateEntityUrl, body: body);
 
       debugPrint('✏️ Update status: ${response.statusCode}');
       debugPrint('✏️ Update body: ${response.body}');
@@ -56,7 +67,6 @@ class EntityUpdateService {
         return {
           'success': true,
           'message': data['message']?.toString() ?? 'Updated',
-          'recordsUpdated': data['recordsUpdated'],
         };
       }
       return {

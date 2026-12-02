@@ -8,6 +8,7 @@
 // provider marks the ticket as ACCEPTED from the Jobs list.
 
 import 'package:flutter/material.dart';
+import 'theme/app_theme.dart';
 import 'services/ticket_service.dart';
 import 'utils/manual_ticket_store.dart';
 
@@ -27,13 +28,13 @@ class _ManualTicketCreateScreenState extends State<ManualTicketCreateScreen> {
   final _phoneController = TextEditingController();
   final _addressController = TextEditingController();
   final _descriptionController = TextEditingController();
-  final _timeController = TextEditingController();
+
 
   bool _submitting = false;
 
-  static const _fieldFill = Color(0xFF0F2038);
-  static const _bg1 = Color(0xFF0A1628);
-  static const _bg2 = Color(0xFF0F2038);
+  static Color get _fieldFill => AppColors.cardBg;
+  static Color get _bg1 => AppColors.scaffoldBg;
+  static Color get _bg2 => AppColors.cardBg;
 
   @override
   void dispose() {
@@ -41,7 +42,6 @@ class _ManualTicketCreateScreenState extends State<ManualTicketCreateScreen> {
     _phoneController.dispose();
     _addressController.dispose();
     _descriptionController.dispose();
-    _timeController.dispose();
     super.dispose();
   }
 
@@ -55,7 +55,6 @@ Future<void> _submit() async {
         customerPhone: _phoneController.text.trim(),
         address: _addressController.text.trim(),
         description: _descriptionController.text.trim(),
-        availableTime: _timeController.text.trim(),
         providerMobile: widget.providerMobile,
       );
 
@@ -65,9 +64,9 @@ Future<void> _submit() async {
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: Color(0xFF16294A),
-          content: Text('Ticket created successfully', style: TextStyle(color: Colors.white)),
+        SnackBar(
+          backgroundColor: AppColors.cardBgAlt,
+          content: Text('Ticket created successfully', style: TextStyle(color: AppColors.textPrimary)),
         ),
       );
       Navigator.pop(context, true);
@@ -85,8 +84,8 @@ Future<void> _submit() async {
     return InputDecoration(
       labelText: label,
       hintText: hint,
-      labelStyle: const TextStyle(color: Colors.white54),
-      hintStyle: const TextStyle(color: Colors.white24),
+      labelStyle: TextStyle(color: AppColors.textMuted),
+      hintStyle: TextStyle(color: AppColors.textDisabled),
       filled: true,
       fillColor: _fieldFill,
       border: OutlineInputBorder(
@@ -104,11 +103,11 @@ Future<void> _submit() async {
       appBar: AppBar(
         backgroundColor: _bg1,
         elevation: 0,
-        title: const Text('Create Ticket', style: TextStyle(color: Colors.white)),
-        iconTheme: const IconThemeData(color: Colors.white),
+        title: Text('Create Ticket', style: TextStyle(color: AppColors.onPrimary)),
+        iconTheme: IconThemeData(color: AppColors.textPrimary),
       ),
       body: Container(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
@@ -121,14 +120,14 @@ Future<void> _submit() async {
             child: ListView(
               padding: const EdgeInsets.all(20),
               children: [
-                const Text(
+                Text(
                   'Enter the customer & job details below. This is for walk-in / phone-in requests.',
-                  style: TextStyle(color: Colors.white54, fontSize: 12.5),
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 12.5),
                 ),
                 const SizedBox(height: 20),
                 TextFormField(
                   controller: _nameController,
-                  style: const TextStyle(color: Colors.white),
+                  style: TextStyle(color: AppColors.textPrimary),
                   decoration: _decoration('Customer name'),
                   validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
                 ),
@@ -136,7 +135,7 @@ Future<void> _submit() async {
                 TextFormField(
                   controller: _phoneController,
                   keyboardType: TextInputType.phone,
-                  style: const TextStyle(color: Colors.white),
+                  style: TextStyle(color: AppColors.textPrimary),
                   decoration: _decoration('Customer phone', hint: '10-digit mobile number'),
                   validator: (v) {
                     if (v == null || v.trim().isEmpty) return 'Required';
@@ -148,7 +147,7 @@ Future<void> _submit() async {
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _addressController,
-                  style: const TextStyle(color: Colors.white),
+                  style: TextStyle(color: AppColors.textPrimary),
                   maxLines: 2,
                   decoration: _decoration('Address'),
                   validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
@@ -156,17 +155,11 @@ Future<void> _submit() async {
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _descriptionController,
-                  style: const TextStyle(color: Colors.white),
+                  style: TextStyle(color: AppColors.textPrimary),
                   maxLines: 3,
                   decoration: _decoration('Issue / appliance description',
                       hint: 'e.g. LG Fridge — Not cooling'),
                   validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: _timeController,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: _decoration('Available time', hint: 'e.g. Today evening 5-7 PM'),
                 ),
                 const SizedBox(height: 28),
                 SizedBox(
@@ -174,18 +167,18 @@ Future<void> _submit() async {
                   child: ElevatedButton(
                     onPressed: _submitting ? null : _submit,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.blue,
+                      backgroundColor: AppColors.primary,
                       padding: const EdgeInsets.symmetric(vertical: 16),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
                     child: _submitting
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 20,
                             height: 20,
-                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                            child: CircularProgressIndicator(color: AppColors.onPrimary, strokeWidth: 2),
                           )
-                        : const Text('Create Ticket',
-                            style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+                        : Text('Create Ticket',
+                            style: TextStyle(color: AppColors.onPrimary, fontSize: 15, fontWeight: FontWeight.w700)),
                   ),
                 ),
               ],
