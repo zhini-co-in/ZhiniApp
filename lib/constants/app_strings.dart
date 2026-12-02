@@ -410,7 +410,7 @@ class AppStrings {
   static const String helpSupportDesc =
       'Reach ZHINI support via chat, call, or browse the FAQ.';
   static const String aboutZhini = 'About ZHINI';
-  static const String aboutZhiniSub = 'v1.0.26110301';
+  static const String aboutZhiniSub = 'v1.0.26120103';
   static const String aboutZhiniDesc =
       "ZHINI v1.0.0 — your home's appliance and warranty companion.";
 

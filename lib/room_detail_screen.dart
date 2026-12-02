@@ -12,6 +12,7 @@ import 'widgets/app_dialog_field.dart';
 import 'widgets/confirm_action_dialog.dart';
 import 'widgets/service_provider_card.dart';
 import 'widgets/warranty_badge.dart';
+import 'constants/app_strings.dart';
 
 /// Appliances list of one room (+ edit / delete / book service).
 class RoomDetailScreen extends StatefulWidget {
@@ -45,7 +46,7 @@ class RoomDetailScreen extends StatefulWidget {
 class _RoomDetailScreenState extends State<RoomDetailScreen> {
   late List<Map<String, dynamic>> _items;
   bool _deleting = false;
-    String _filter = 'all'; // all, warranty, attention, expired, none
+  String _filter = 'all'; // all, warranty, attention, expired, none
 
   // "brand|product|tier" -> fetched provider list (avoids re-hitting the API).
   final Map<String, List<Map<String, dynamic>>> _serviceCache = {};
@@ -60,6 +61,9 @@ class _RoomDetailScreenState extends State<RoomDetailScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
+
+  // Backend tier == 2 (Zhini Verified Partner) -> only then show Book button.
+  bool _isTier2(Map<String, dynamic> p) => p['tier']?.toString() == '2';
 
   // Full-screen image, pinch-to-zoom.
   void _openImagePreview(BuildContext context, String url) {
@@ -76,7 +80,7 @@ class _RoomDetailScreenState extends State<RoomDetailScreen> {
               child: Image.network(
                 url,
                 errorBuilder: (_, __, ___) => Padding(
-                  padding: EdgeInsets.all(24),
+                  padding: const EdgeInsets.all(24),
                   child: Icon(Icons.broken_image_outlined, color: AppColors.textFaint, size: 40),
                 ),
               ),
@@ -90,49 +94,53 @@ class _RoomDetailScreenState extends State<RoomDetailScreen> {
   // ---------------------------------------------------------------------
   // DELETE
   // ---------------------------------------------------------------------
-Future<void> _submitDeleteProduct(Map<String, dynamic> item) async {
-  if (_deleting) return;
-  final deviceId = (item['deviceId'] ?? item['_id'])?.toString();
-  if (deviceId == null) {
-    _snack('This item has no deviceId, so it cannot be removed.');
-    return;
-  }
-  final product = item['product']?.toString() ?? 'Appliance';
-
-  setState(() => _deleting = true);
-  try {
-    final response = await ApiClient.delete(
-      ApiConfig.commonDeleteUrl,
-      body: {'type': 'PRODUCT', 'id': deviceId},
-    );
-    debugPrint('🗑️ Delete product status: ${response.statusCode}');
-    if (!mounted) return;
-
-    if (response.statusCode == 200) {
-      setState(() => _items.removeWhere((i) =>
-          (i['deviceId'] ?? i['_id'])?.toString() == deviceId));
-      _snack('$product removed ✅');
-    } else {
-      final data = jsonDecode(response.body);
-      _snack(data['message']?.toString() ?? 'Could not remove appliance.');
+  Future<void> _submitDeleteProduct(Map<String, dynamic> item) async {
+    if (_deleting) return;
+    final deviceId = (item['deviceId'] ?? item['_id'])?.toString();
+    if (deviceId == null) {
+      _snack('This item has no deviceId, so it cannot be removed.');
+      return;
     }
-  } catch (e) {
-    debugPrint('❌ Delete product error: $e');
-    _snack('Network error. Try again.');
-  } finally {
-    if (mounted) setState(() => _deleting = false);
-  }
-}
+    final product = item['product']?.toString() ?? 'Appliance';
 
-Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
-  final product = item['product']?.toString() ?? 'Appliance';
-  final ok = await showConfirmActionDialog(
-    context,
-    title: 'Remove appliance?',
-    content: '$product will be removed from ${widget.roomName}.',
-  );
-  if (ok == true) _submitDeleteProduct(item);
-}
+    setState(() => _deleting = true);
+    try {
+      final response = await ApiClient.delete(
+        ApiConfig.commonDeleteUrl,
+        body: {'type': 'PRODUCT', 'id': deviceId},
+      );
+      debugPrint('🗑️ Delete product status: ${response.statusCode}');
+      if (!mounted) return;
+
+      if (response.statusCode == 200 || response.statusCode == 204) {
+        setState(() => _items.removeWhere(
+            (i) => (i['deviceId'] ?? i['_id'])?.toString() == deviceId));
+        _snack('$product removed ✅');
+      } else {
+        String msg = 'Could not remove appliance.';
+        try {
+          final data = jsonDecode(response.body);
+          msg = data['message']?.toString() ?? msg;
+        } catch (_) {}
+        _snack(msg);
+      }
+    } catch (e) {
+      debugPrint('❌ Delete product error: $e');
+      _snack('Network error. Try again.');
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
+    final product = item['product']?.toString() ?? 'Appliance';
+    final ok = await showConfirmActionDialog(
+      context,
+      title: 'Remove appliance?',
+      content: '$product will be removed from ${widget.roomName}.',
+    );
+    if (ok == true) _submitDeleteProduct(item);
+  }
 
   // ---------------------------------------------------------------------
   // EDIT
@@ -144,9 +152,12 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
       return;
     }
 
+    final oldWarranty = item['warranty']?.toString().trim() ?? '';
+    final hadWarranty = oldWarranty.isNotEmpty && oldWarranty.toUpperCase() != 'N/A';
+
     final productController = TextEditingController(text: item['product']?.toString() ?? '');
     final brandController = TextEditingController(text: item['brand']?.toString() ?? '');
-    final warrantyController = TextEditingController(text: item['warranty']?.toString() ?? '');
+    final warrantyController = TextEditingController(text: hadWarranty ? oldWarranty : '');
     bool isSaving = false;
 
     showDialog(
@@ -177,18 +188,23 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
                   ? null
                   : () async {
                       setDialogState(() => isSaving = true);
+
+                      // empty -> 'N/A' (same as manual add)
+                      final newWarranty = warrantyController.text.trim().isEmpty
+                          ? 'N/A'
+                          : warrantyController.text.trim();
+                      final oldNormalized = oldWarranty.isEmpty ? 'N/A' : oldWarranty;
+                      final warrantyChanged = newWarranty != oldNormalized;
+
+                      final newProduct = productController.text.trim();
+                      final newBrand = brandController.text.trim();
+
                       final result = await EntityUpdateService.update(
                         homeId: widget.homeId,
                         deviceId: deviceId,
-                        product: productController.text.trim().isNotEmpty
-                            ? productController.text.trim()
-                            : null,
-                        brand: brandController.text.trim().isNotEmpty
-                            ? brandController.text.trim()
-                            : null,
-                        warranty: warrantyController.text.trim().isNotEmpty
-                            ? warrantyController.text.trim()
-                            : null,
+                        product: newProduct.isNotEmpty ? newProduct : null,
+                        brand: newBrand.isNotEmpty ? newBrand : null,
+                        warranty: warrantyChanged ? newWarranty : null,
                       );
                       if (dialogContext.mounted) Navigator.pop(dialogContext);
                       if (!mounted) return;
@@ -197,9 +213,9 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
                           : (result['message']?.toString() ?? 'Update failed'));
                       if (result['success'] == true) {
                         setState(() {
-                          item['product'] = productController.text.trim();
-                          item['brand'] = brandController.text.trim();
-                          item['warranty'] = warrantyController.text.trim();
+                          if (newProduct.isNotEmpty) item['product'] = newProduct;
+                          if (newBrand.isNotEmpty) item['brand'] = newBrand;
+                          if (warrantyChanged) item['warranty'] = newWarranty;
                         });
                       }
                     },
@@ -228,6 +244,7 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
     final expiry = _expiryOf(item);
     return expiry != null && expiry.isAfter(DateTime.now());
   }
+
   bool _matchesFilter(Map<String, dynamic> item, String key) {
     final expiry = _expiryOf(item);
     final now = DateTime.now();
@@ -248,7 +265,7 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
   int _countFor(String key) => _items.where((i) => _matchesFilter(i, key)).length;
 
   Widget _buildFilterBar() {
-        const options = [
+    const options = [
       {'key': 'all', 'label': 'All'},
       {'key': 'warranty', 'label': 'Warranty'},
       {'key': 'attention', 'label': 'Attention'},
@@ -283,7 +300,6 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
       ),
     );
   }
-  // "8 months left", "Expired 12 days ago", or a fallback.
 
   // ---------------------------------------------------------------------
   // NEARBY PROVIDERS / BOOKING
@@ -309,9 +325,14 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data['success'] == true && data['data'] != null) {
+          final tier = data['tier']; // backend tier -> every provider
           final rawData = data['data'];
           final List<dynamic> rawList = rawData is List ? rawData : [rawData];
-          final list = rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          final list = rawList.map((e) {
+            final m = Map<String, dynamic>.from(e as Map);
+            m['tier'] = tier;
+            return m;
+          }).toList();
           _serviceCache[cacheKey] = list;
           return list;
         }
@@ -351,6 +372,11 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
     required bool isUnderWarranty,
     String? availableTime,
   }) async {
+    final homeId = widget.homeId;
+if (homeId == null || homeId.isEmpty) {
+  _snack(AppStrings.noHomeSelected);
+  return false;
+}
     final providerMobile = (provider['mobile'] ?? provider['phone'])?.toString();
     if (providerMobile == null || providerMobile.isEmpty || providerMobile == 'N/A') {
       _snack('This provider has no contact number on file.');
@@ -369,8 +395,9 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
         'address': widget.address,
         'description': '$label — $warrantyNote. Room: ${widget.roomName}.',
         'providerMobile': providerMobile,
-        if (availableTime != null && availableTime.trim().isNotEmpty)
-          'availableTime': availableTime.trim(),
+'homeId': homeId,
+if (availableTime != null && availableTime.trim().isNotEmpty)
+  'availableTime': availableTime.trim(),
       });
       debugPrint('🎫 Create ticket status: ${response.statusCode}');
       if (!mounted) return false;
@@ -379,8 +406,12 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
         _snack('Service booked ✅ — the provider will reach out shortly.');
         return true;
       }
-      final data = jsonDecode(response.body);
-      _snack(data['message']?.toString() ?? 'Could not book this provider.');
+      String msg = 'Could not book this provider.';
+      try {
+        final data = jsonDecode(response.body);
+        msg = data['message']?.toString() ?? msg;
+      } catch (_) {}
+      _snack(msg);
       return false;
     } catch (e) {
       debugPrint('❌ Create ticket error: $e');
@@ -389,7 +420,13 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
     }
   }
 
-  void _openBookingDialog(Map<String, dynamic> provider, Map<String, dynamic> item, bool isUnderWarranty) {
+  // sheetContext = bottom sheet's context (so only the sheet closes, not this screen)
+  void _openBookingDialog(
+    BuildContext sheetContext,
+    Map<String, dynamic> provider,
+    Map<String, dynamic> item,
+    bool isUnderWarranty,
+  ) {
     final timeController = TextEditingController();
     bool isSubmitting = false;
 
@@ -435,7 +472,7 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
                             availableTime: timeController.text,
                           );
                           if (dialogContext.mounted) Navigator.pop(dialogContext);
-                          if (ok && mounted) Navigator.pop(context); // close provider sheet too
+                          if (ok && sheetContext.mounted) Navigator.pop(sheetContext); // close provider sheet too
                         },
                   child: isSubmitting
                       ? SizedBox(
@@ -453,156 +490,173 @@ Future<void> _confirmDeleteProduct(Map<String, dynamic> item) async {
     );
   }
 
-void _openServiceBookingSheet(Map<String, dynamic> item) {
-  final isUnderWarranty = _isItemUnderWarranty(item);
-  final product = item['product']?.toString() ?? 'Appliance';
-  final accent = isUnderWarranty ? AppColors.success : AppColors.danger;
+  void _openServiceBookingSheet(Map<String, dynamic> item) {
+    final isUnderWarranty = _isItemUnderWarranty(item);
+    final product = item['product']?.toString() ?? 'Appliance';
+    final accent = isUnderWarranty ? AppColors.success : AppColors.danger;
 
-  final providersFuture = _fetchNearbyProviders(item, isUnderWarranty)
-      .timeout(const Duration(seconds: 30),
-          onTimeout: () => <Map<String, dynamic>>[]);
+    final providersFuture = _fetchNearbyProviders(item, isUnderWarranty)
+        .timeout(const Duration(seconds: 30), onTimeout: () => <Map<String, dynamic>>[]);
 
-  BuildContext? sheetCtx;
+    BuildContext? sheetCtx;
 
-  // Service illana -> sheet close pannitu nadula popup kaattum
-  providersFuture.then((list) async {
-    if (!list.isEmpty || !mounted) return;
-    if (sheetCtx != null && sheetCtx!.mounted) {
-      Navigator.of(sheetCtx!).pop();
-    }
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.cardBg,
-        shape: AppDecor.dialogShape,
-        icon: Icon(Icons.error_outline_rounded,
-            color: AppColors.danger, size: 36),
-        title: const Text('No service found', style: AppText.dialogTitle),
-        content: Text(
-          'We could not find any service providers near '
-          'pincode ${widget.pincode} for $product. Please try again later.',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: AppColors.textSecondary, fontSize: 14),
-        ),
-        actionsAlignment: MainAxisAlignment.center,
-        actions: [
-          ElevatedButton(
-            style:
-                ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-            onPressed: () => Navigator.pop(ctx),
-            child: Text('OK', style: TextStyle(color: AppColors.onPrimary)),
+    // Service illana -> sheet close pannitu nadula popup kaattum
+    providersFuture.then((list) async {
+      if (list.isNotEmpty || !mounted) return;
+      if (sheetCtx != null && sheetCtx!.mounted) {
+        Navigator.of(sheetCtx!).pop();
+      }
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: AppColors.cardBg,
+          shape: AppDecor.dialogShape,
+          icon: Icon(Icons.error_outline_rounded, color: AppColors.danger, size: 36),
+          title: const Text('No service found', style: AppText.dialogTitle),
+          content: Text(
+            'We could not find any service providers near '
+            'pincode ${widget.pincode} for $product. Please try again later.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 14),
           ),
-        ],
-      ),
-    );
-  });
-
-  showModalBottomSheet(
-    context: context,
-    backgroundColor: AppColors.cardBg,
-    isScrollControlled: true,
-    useSafeArea: true,
-    shape: AppDecor.sheetShape,
-    builder: (sheetContext) {
-      sheetCtx = sheetContext;
-      return SizedBox(
-        height: MediaQuery.of(sheetContext).size.height * 0.85,
-        child: FutureBuilder<List<Map<String, dynamic>>>(
-          future: providersFuture,
-          builder: (context, snapshot) {
-            final loading = snapshot.connectionState != ConnectionState.done;
-            final providers = snapshot.data ?? [];
-
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(
-                          isUnderWarranty
-                              ? Icons.shield_outlined
-                              : Icons.build_rounded,
-                          color: accent,
-                          size: 18,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              isUnderWarranty
-                                  ? 'Authorized service centers'
-                                  : 'Local repair providers',
-                              style: AppText.dialogTitle,
-                            ),
-                            const SizedBox(height: 2),
-                            Text('$product · Pincode ${widget.pincode}',
-                                style: AppText.caption),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Expanded(
-                    child: loading
-                        ? Center(
-                            child: CircularProgressIndicator(
-                                color: AppColors.primary))
-                        : ListView.separated(
-                            itemCount: providers.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(height: 10),
-                            itemBuilder: (context, i) {
-                              final p = providers[i];
-                              final phone =
-                                  (p['mobile'] ?? p['phone'])?.toString();
-                              final address = p['address']?.toString();
-                              final ratingRaw = p['rating'];
-                              final rating = ratingRaw != null &&
-                                      ratingRaw.toString() != 'N/A'
-                                  ? double.tryParse(ratingRaw.toString())
-                                  : null;
-                              final hasPhone = phone != null &&
-                                  phone.isNotEmpty &&
-                                  phone != 'N/A';
-                              return ServiceProviderCard(
-                                name: p['name']?.toString() ?? 'Not available',
-                                address: address,
-                                phone: phone,
-                                rating: rating,
-                                onCall: hasPhone
-                                    ? () => _callNumber(phone)
-                                    : null,
-                                onDirections: (address != null &&
-                                        address.isNotEmpty &&
-                                        address != 'Address not available')
-                                    ? () => _openMapDirections(address)
-                                    : null,
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              ),
-            );
-          },
+          actionsAlignment: MainAxisAlignment.center,
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('OK', style: TextStyle(color: AppColors.onPrimary)),
+            ),
+          ],
         ),
       );
-    },
-  );
-}
+    });
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppColors.cardBg,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: AppDecor.sheetShape,
+      builder: (sheetContext) {
+        sheetCtx = sheetContext;
+        return SizedBox(
+          height: MediaQuery.of(sheetContext).size.height * 0.85,
+          child: FutureBuilder<List<Map<String, dynamic>>>(
+            future: providersFuture,
+            builder: (context, snapshot) {
+              final loading = snapshot.connectionState != ConnectionState.done;
+              final providers = snapshot.data ?? [];
+
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            isUnderWarranty ? Icons.shield_outlined : Icons.build_rounded,
+                            color: accent,
+                            size: 18,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                isUnderWarranty
+                                    ? 'Authorized service centers'
+                                    : 'Local repair providers',
+                                style: AppText.dialogTitle,
+                              ),
+                              const SizedBox(height: 2),
+                              Text('$product · Pincode ${widget.pincode}',
+                                  style: AppText.caption),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: loading
+                          ? Center(child: CircularProgressIndicator(color: AppColors.primary))
+                          : ListView.separated(
+                              itemCount: providers.length,
+                              separatorBuilder: (_, __) => const SizedBox(height: 10),
+                              itemBuilder: (context, i) {
+                                final p = providers[i];
+                                final phone = (p['mobile'] ?? p['phone'])?.toString();
+                                final address = p['address']?.toString();
+                                final ratingRaw = p['rating'];
+                                final rating =
+                                    ratingRaw != null && ratingRaw.toString() != 'N/A'
+                                        ? double.tryParse(ratingRaw.toString())
+                                        : null;
+                                final hasPhone =
+                                    phone != null && phone.isNotEmpty && phone != 'N/A';
+
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    ServiceProviderCard(
+                                      name: p['name']?.toString() ?? 'Not available',
+                                      address: address,
+                                      phone: phone,
+                                      rating: rating,
+                                      onCall: hasPhone ? () => _callNumber(phone) : null,
+                                      onDirections: (address != null &&
+                                              address.isNotEmpty &&
+                                              address != 'Address not available')
+                                          ? () => _openMapDirections(address)
+                                          : null,
+                                    ),
+                                    // Book button -> only when backend tier == 2
+                                    if (_isTier2(p)) ...[
+                                      const SizedBox(height: 6),
+                                      ElevatedButton.icon(
+                                        onPressed: hasPhone
+                                            ? () => _openBookingDialog(
+                                                sheetContext, p, item, isUnderWarranty)
+                                            : null,
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppColors.primary,
+                                          padding: const EdgeInsets.symmetric(vertical: 8),
+                                          shape: RoundedRectangleBorder(
+                                              borderRadius: BorderRadius.circular(20)),
+                                        ),
+                                        icon: Icon(Icons.calendar_month_rounded,
+                                            size: 15, color: AppColors.onPrimary),
+                                        label: Text('Book this provider',
+                                            style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppColors.onPrimary)),
+                                      ),
+                                    ],
+                                  ],
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
 
   // ---------------------------------------------------------------------
   // BUILD
@@ -614,14 +668,14 @@ void _openServiceBookingSheet(Map<String, dynamic> item) {
     final warrantyCardUrl = item['warrantyCardUrl']?.toString();
 
     final expiry = _expiryOf(item);
-final isUnknown = expiry == null;
-final isUnderWarranty = _isItemUnderWarranty(item);
-final accent = isUnknown
-    ? AppColors.textMuted
-    : (isUnderWarranty ? AppColors.success : AppColors.danger);
-final statusIcon = isUnknown
-    ? Icons.help_outline_rounded
-    : (isUnderWarranty ? Icons.verified_rounded : Icons.error_rounded);
+    final isUnknown = expiry == null;
+    final isUnderWarranty = _isItemUnderWarranty(item);
+    final accent = isUnknown
+        ? AppColors.textMuted
+        : (isUnderWarranty ? AppColors.success : AppColors.danger);
+    final statusIcon = isUnknown
+        ? Icons.help_outline_rounded
+        : (isUnderWarranty ? Icons.verified_rounded : Icons.error_rounded);
     final hasPhoto = photoUrl != null && photoUrl.isNotEmpty;
 
     return ClipRRect(
@@ -655,8 +709,10 @@ final statusIcon = isUnknown
                                 ? Image.network(
                                     photoUrl,
                                     fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) =>
-                                        Icon(widget.iconForAppliance(product), color: accent, size: 26),
+                                    errorBuilder: (_, __, ___) => Icon(
+                                        widget.iconForAppliance(product),
+                                        color: accent,
+                                        size: 26),
                                   )
                                 : Icon(widget.iconForAppliance(product), color: accent, size: 26),
                           ),
@@ -716,7 +772,8 @@ final statusIcon = isUnknown
                                       height: 22,
                                       decoration: BoxDecoration(
                                         borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: AppColors.primaryBorder, width: 1),
+                                        border:
+                                            Border.all(color: AppColors.primaryBorder, width: 1),
                                       ),
                                       clipBehavior: Clip.antiAlias,
                                       child: Image.network(
@@ -739,8 +796,7 @@ final statusIcon = isUnknown
                 const SizedBox(height: 12),
                 Divider(color: AppColors.borderSubtle, height: 1),
                 const SizedBox(height: 12),
-                // Solid for expired, outlined for healthy.
-                                                SizedBox(
+                SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
                     onPressed: () => _openServiceBookingSheet(item),
@@ -770,7 +826,8 @@ final statusIcon = isUnknown
   }
 
   Widget _buildItemMenu(Map<String, dynamic> item, String product) {
-    PopupMenuItem<String> entry(String value, IconData icon, Color iconColor, String text, Color textColor) {
+    PopupMenuItem<String> entry(
+        String value, IconData icon, Color iconColor, String text, Color textColor) {
       return PopupMenuItem(
         value: value,
         child: Row(children: [
@@ -788,10 +845,12 @@ final statusIcon = isUnknown
       onSelected: (value) {
         if (value == 'edit') _openEditDeviceDialog(item);
         if (value == 'service') _openServiceBookingSheet(item);
+        if (value == 'delete') _confirmDeleteProduct(item);
       },
       itemBuilder: (context) => [
         entry('edit', Icons.edit_outlined, AppColors.primary, 'Edit', AppColors.textPrimary),
-        entry('service', Icons.build_rounded, AppColors.primary, 'Find service', AppColors.textPrimary),
+        entry('service', Icons.build_rounded, AppColors.primary, 'Find service',
+            AppColors.textPrimary),
         entry('delete', Icons.delete_outline, AppColors.danger, 'Remove', AppColors.danger),
       ],
     );
@@ -799,7 +858,7 @@ final statusIcon = isUnknown
 
   @override
   Widget build(BuildContext context) {
-        final visible = _items.where((i) => _matchesFilter(i, _filter)).toList();
+    final visible = _items.where((i) => _matchesFilter(i, _filter)).toList();
     return Scaffold(
       backgroundColor: AppColors.scaffoldBg,
       appBar: AppBar(
@@ -809,7 +868,7 @@ final statusIcon = isUnknown
         title: Text(widget.roomName, style: TextStyle(color: AppColors.textPrimary)),
       ),
       floatingActionButton: FloatingActionButton.extended(
-                backgroundColor: AppColors.cardBg,
+        backgroundColor: AppColors.cardBg,
         elevation: 0,
         focusElevation: 0,
         hoverElevation: 0,
@@ -835,12 +894,12 @@ final statusIcon = isUnknown
             ),
           );
         },
-                icon: Icon(Icons.qr_code_scanner_rounded, color: AppColors.primary, size: 15),
-                label: Text('Add appliance',
+        icon: Icon(Icons.qr_code_scanner_rounded, color: AppColors.primary, size: 15),
+        label: Text('Add appliance',
             style: TextStyle(
                 color: AppColors.primary, fontSize: 12.5, fontWeight: FontWeight.w600)),
       ),
-            body: _items.isEmpty
+      body: _items.isEmpty
           ? Center(
               child: Text('No appliances in this room yet.\nScan one and pick this room.',
                   textAlign: TextAlign.center, style: TextStyle(color: AppColors.textMuted)),

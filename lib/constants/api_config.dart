@@ -48,8 +48,12 @@ static String get providerTicketsUrl => '$baseUrl/service/provider-tickets';
     static String get ticketRespondUrl => '$baseUrl/service/update-status';
 
     // CHANGED: Uri.encodeComponent
-    static String customerBillingUrl(String phone) =>
-    '$baseUrl/service/billing/${Uri.encodeComponent(phone)}';
+    // CHANGED: homeId optional query param
+static String customerBillingUrl(String phone, {String? homeId}) {
+  final base = '$baseUrl/service/billing/${Uri.encodeComponent(phone)}';
+  if (homeId == null || homeId.isEmpty) return base;
+  return '$base?homeId=${Uri.encodeQueryComponent(homeId)}';
+}
 
     static String cancelTicketUrl() => '$baseUrl/service/cancel-ticket';
     static String get createHomeUrl => '$baseUrl/product/home'; // adjust path if different on your backend
