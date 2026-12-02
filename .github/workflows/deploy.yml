@@ -1,16 +1,27 @@
 name: Deploy Production Update to Google Play
 
 on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - '.gitignore'
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'App Version Name (e.g., 1.0.1)'
-        required: true
-        default: '1.0.1'
+        description: 'App Version Name (e.g., 1.0.1). Empty-a vittaa automatic-aa 1.0.<today date> varum'
+        required: false
+        default: ''
 
 permissions:
   contents: read
   id-token: write
+  actions: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
@@ -35,15 +46,38 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Generate Dynamic Version Code
+      - name: Generate Version Name & Version Code
         id: versioning
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          DATE_PREFIX=$(date +'%y%m%d')
-          RUN_SEQ=$(printf "%02d" $((GITHUB_RUN_NUMBER % 100)))
-          VERSION_CODE="${DATE_PREFIX}${RUN_SEQ}"
+          # Indian time (IST) padi date edukkum
+          TODAY=$(TZ='Asia/Kolkata' date +'%y%m%d')
 
+          # Indru (IST) 12:00 AM-ku piragu start aana runs-a count pannum
+          START_UTC=$(TZ='Asia/Kolkata' date -d 'today 00:00' -u +'%Y-%m-%dT%H:%M:%SZ')
+          COUNT=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" \
+            -f created=">=${START_UTC}" -f per_page=100 \
+            --jq '[.workflow_runs[] | select(.name == env.GITHUB_WORKFLOW and .id <= (env.GITHUB_RUN_ID|tonumber))] | length' || echo 1)
+          if [ -z "$COUNT" ] || [ "$COUNT" -lt 1 ]; then COUNT=1; fi
+          if [ "$COUNT" -gt 99 ]; then COUNT=99; fi
+          BUILD_SEQ=$(printf "%02d" "$COUNT")
+
+          # Version name: manual input irundha adhu, illa na 1.0.<date>
+          INPUT_VERSION="${{ github.event.inputs.version_name }}"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION_NAME="$INPUT_VERSION"
+          else
+            VERSION_NAME="1.0.${TODAY}"
+          fi
+
+          # Build number (version code): YYMMDD + indru ethanavathu build (01, 02...)
+          VERSION_CODE="${TODAY}${BUILD_SEQ}"
+
+          echo "Using Version Name: $VERSION_NAME"
+          echo "Today's build: $BUILD_SEQ"
           echo "Calculated Version Code: $VERSION_CODE"
-          echo "Using Version Name: ${{ github.event.inputs.version_name }}"
+          echo "version_name=$VERSION_NAME" >> $GITHUB_OUTPUT
           echo "version_code=$VERSION_CODE" >> $GITHUB_OUTPUT
 
       - name: Decode keystore & configure key.properties
@@ -64,7 +98,7 @@ jobs:
       - name: Build Android App Bundle
         run: |
           flutter build appbundle --release \
-            --build-name="${{ github.event.inputs.version_name }}" \
+            --build-name="${{ steps.versioning.outputs.version_name }}" \
             --build-number=${{ steps.versioning.outputs.version_code }}
 
       - name: Authenticate to Google Cloud (WIF)
