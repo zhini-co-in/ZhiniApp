@@ -13,6 +13,11 @@ on:
         description: 'App Version Name (e.g., 1.0.1). Empty-a vittaa automatic-aa 1.0.<today date> varum'
         required: false
         default: ''
+      upload_to_play:
+        description: 'Play Store-ku upload pannanuma? (tick pannaa mattum upload aagum)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -101,7 +106,15 @@ jobs:
             --build-name="${{ steps.versioning.outputs.version_name }}" \
             --build-number=${{ steps.versioning.outputs.version_code }}
 
+      - name: Save AAB as downloadable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-${{ steps.versioning.outputs.version_code }}
+          path: build/app/outputs/bundle/release/app-release.aab
+          retention-days: 14
+
       - name: Authenticate to Google Cloud (WIF)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.upload_to_play == 'true'
         id: auth
         uses: google-github-actions/auth@v2
         with:
@@ -109,6 +122,7 @@ jobs:
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
       - name: Upload to Google Play Production
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.upload_to_play == 'true'
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
