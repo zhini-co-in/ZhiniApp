@@ -74,30 +74,42 @@ class HomeServices {
     String pincode, {
     double? latitude,
     double? longitude,
+    String? homeId,
   }) async {
     final pin = pincode.trim();
 
     // Backend needs coordinates. No coordinates -> don't call.
     if (latitude == null || longitude == null) return null;
 
-    try {
-      var url = '${ApiConfig.homeServicesUrl}'
-          '?serviceType=${Uri.encodeQueryComponent(serviceType)}'
-          '&latitude=$latitude&longitude=$longitude';
-      // pincode is optional extra; backend ignores it if it only uses lat/lng.
-      if (pin.isNotEmpty) url += '&pincode=${Uri.encodeQueryComponent(pin)}';
+        try {
+      final body = <String, dynamic>{
+        'brand': '',
+        'product': serviceType, // electrician, plumber... -> same handler
+        'isUnderWarranty': false,
+        'latitude': latitude,
+        'longitude': longitude,
+        if (pin.isNotEmpty) 'pincode': pin,
+        if (homeId != null && homeId.isNotEmpty) 'homeId': homeId,
+      };
 
-      final response = await ApiClient.post(url);
+      final response =
+          await ApiClient.post(ApiConfig.homeServicesUrl, body: body);
       debugPrint('🔧 Home services ($serviceType) status: ${response.statusCode}');
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data['success'] == true) {
           final raw = data['data'];
+          final tier = data['tier'];
           final List<dynamic> list =
               raw == null ? <dynamic>[] : (raw is List ? raw : [raw]);
           final sorted = ProviderSort.sort(
-            list.map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+            list.map((e) {
+              final m = Map<String, dynamic>.from(e as Map);
+              m['tier'] = tier;
+              m['phone'] ??= m['mobile']; // Tier 2 uses 'mobile'
+              return m;
+            }).toList(),
           );
           _writeCache(_cacheKey(serviceType, latitude, longitude), sorted);
           return sorted;
@@ -106,7 +118,7 @@ class HomeServices {
     } catch (e) {
       debugPrint('❌ Home services fetch error ($serviceType): $e');
     }
-    return null; // failed
+    return null;  // failed
   }
 
   /// Providers for [serviceType]. If the request fails, the last cached list
@@ -116,9 +128,10 @@ class HomeServices {
     String pincode, {
     double? latitude,
     double? longitude,
+    String? homeId,
   }) async {
     final fresh = await fetchOrNull(serviceType, pincode,
-        latitude: latitude, longitude: longitude);
+        latitude: latitude, longitude: longitude, homeId: homeId);
     if (fresh != null) return fresh;
 
     return _readCache(_cacheKey(serviceType, latitude, longitude)) ?? [];
@@ -131,12 +144,13 @@ class HomeServices {
     void Function(String type, int count) onCount, {
     double? latitude,
     double? longitude,
+    String? homeId,
   }) async {
     if (latitude == null || longitude == null) return;
     await Future.wait(categories.map((cat) async {
       final type = cat['type'] as String;
       final list = await fetchOrNull(type, pincode,
-          latitude: latitude, longitude: longitude);
+          latitude: latitude, longitude: longitude, homeId: homeId);
       if (list == null) return; // offline / error -> keep last known count
       onCount(type, list.length);
     }));
@@ -149,6 +163,7 @@ class HomeServices {
     String pincode, {
     double? latitude,
     double? longitude,
+    String? homeId,
   }) {
     final type = category['type'] as String;
     final label = category['label'] as String;
@@ -171,7 +186,7 @@ if (latitude == null || longitude == null) {
       builder: (_) => ServiceCategorySheet(
         label: label,
         fetchServices: () => fetch(type, pincode,
-            latitude: latitude, longitude: longitude),
+            latitude: latitude, longitude: longitude, homeId: homeId),
       ),
     );
   }

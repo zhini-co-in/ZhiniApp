@@ -35,6 +35,7 @@ import 'widgets/service_group_sheet.dart';
 import 'services/appliance_services_loader.dart';
 import 'services/banner_loader.dart';
 import 'widgets/zhini_logo.dart';
+import 'map_picker_screen.dart';
 
 // Called whenever HomeTab wants the Scan tab to open. `homeId` is the home
 // appliances should be attached to — pass null to make the backend create a
@@ -601,6 +602,7 @@ class HomeTabState extends State<HomeTab> {
       },
       latitude: _searchLat,
       longitude: _searchLng,
+      homeId: _serviceHomeId,
     );
   }
 
@@ -985,6 +987,10 @@ class HomeTabState extends State<HomeTab> {
   }
 
   String? get _currentHomeId => _currentHome?['id']?.toString();
+  String? get _serviceHomeId =>
+    (_currentHome != null && !_isDefaultHome(_currentHome!))
+        ? _currentHomeId
+        : null;
   String get _currentAddress => _currentHome?['address']?.toString() ?? widget.address;
 
   // Empty-string pincode on the home falls back to the widget pincode.
@@ -1282,91 +1288,147 @@ class HomeTabState extends State<HomeTab> {
   }
 
   // ── Edit the currently selected home (name / address / pincode) ──
-  void _openEditHomeDialog() {
-    final home = _currentHome;
-    final homeId = home?['id']?.toString();
-    if (home == null || homeId == null) return;
+void _openEditHomeDialog({int? index}) {
+  final home = (index != null && index < _homes.length)
+      ? _homes[index]
+      : _currentHome;
+  final homeId = home?['id']?.toString();
+  if (home == null || homeId == null) return;
 
-    final savedName = home['homeName']?.toString().trim() ?? '';
-    final nameController = TextEditingController(
-        text: savedName.toLowerCase() == 'default home' ? '' : savedName);
-    final addressController =
-        TextEditingController(text: home['address']?.toString() ?? '');
-    final pincodeController =
-        TextEditingController(text: home['pincode']?.toString() ?? '');
-    bool isSaving = false;
+  final savedName = home['homeName']?.toString().trim() ?? '';
+  final nameController = TextEditingController(
+      text: savedName.toLowerCase() == 'default home' ? '' : savedName);
+  final addressController =
+      TextEditingController(text: home['address']?.toString() ?? '');
+  final pincodeController =
+      TextEditingController(text: home['pincode']?.toString() ?? '');
 
-    showDialog(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          backgroundColor: AppColors.cardBg,
-          shape: AppDecor.dialogShape,
-          title: const Text('Edit home', style: AppText.dialogTitle),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                AppDialogField(controller: nameController, hint: 'Home name'),
-                const SizedBox(height: 12),
-                AppDialogField(controller: addressController, hint: 'Address'),
-                const SizedBox(height: 12),
-                AppDialogField(
-                    controller: pincodeController,
-                    hint: 'Pincode',
-                    keyboardType: TextInputType.number,
-                    maxLength: 6),
-              ],
-            ),
+  // Current saved pin; changes only if the user picks a new one on the map.
+double? pinLat = double.tryParse(home['latitude']?.toString() ?? '');
+double? pinLng = double.tryParse(home['longitude']?.toString() ?? '');
+  bool pinChanged = false;
+  bool isSaving = false;
+
+  showDialog(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setDialogState) => AlertDialog(
+        backgroundColor: AppColors.cardBg,
+        shape: AppDecor.dialogShape,
+        title: const Text('Edit home', style: AppText.dialogTitle),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AppDialogField(controller: nameController, hint: 'Home name'),
+              const SizedBox(height: 12),
+              AppDialogField(controller: addressController, hint: 'Address'),
+              const SizedBox(height: 12),
+              AppDialogField(
+                  controller: pincodeController,
+                  hint: 'Pincode',
+                  keyboardType: TextInputType.number,
+                  maxLength: 6),
+              const SizedBox(height: 4),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          final loc = await Navigator.push<PickedLocation>(
+                            dialogContext,
+                            MaterialPageRoute(
+                              builder: (_) => MapPickerScreen(
+                                initialLat: pinLat,
+                                initialLng: pinLng,
+                                useGpsIfNoStart: pinLat == null,
+                              ),
+                            ),
+                          );
+                          if (loc == null) return;
+                          setDialogState(() {
+                            pinLat = loc.lat;
+                            pinLng = loc.lng;
+                            pinChanged = true;
+                            if (loc.address.isNotEmpty) {
+                              addressController.text = loc.address;
+                            }
+                            if (loc.pincode.isNotEmpty) {
+                              pincodeController.text = loc.pincode;
+                            }
+                          });
+                        },
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: AppColors.primary),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                  icon: Icon(Icons.map_outlined,
+                      size: 18, color: AppColors.primary),
+                  label: Text(
+                    pinChanged ? 'Location updated ✓' : 'Update location on map',
+                    style: TextStyle(color: AppColors.primary),
+                  ),
+                ),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
-              child: Text(AppStrings.cancel, style: TextStyle(color: AppColors.textMuted)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-              onPressed: isSaving
-                  ? null
-                  : () async {
-                      final newAddress = addressController.text.trim();
-                      final newPincode = pincodeController.text.trim();
-                      final newName = nameController.text.trim();
-                      if (newAddress.isEmpty) {
-                        _snack('Please enter the address');
-                        return;
-                      }
-                      setDialogState(() => isSaving = true);
-                      final ok = await _submitAddressUpdate(
-                        homeId,
-                        newAddress,
-                        newPincode,
-                        homeName: newName.isNotEmpty ? newName : null,
-                      );
-                      if (dialogContext.mounted) Navigator.pop(dialogContext);
-                      if (ok && mounted) {
-                        await _fetchAppliances(homeId: homeId);
-                        if (!mounted) return;
-                        setState(_loadCachedCounts);
-                        _notifySelectedHome();
-                        _prefetchServiceCounts();
-                        _prefetchAllApplianceProviders();
-                      }
-                    },
-              child: isSaving
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                          color: AppColors.onPrimary, strokeWidth: 2))
-                  : Text(AppStrings.save, style: TextStyle(color: AppColors.onPrimary)),
-            ),
-          ],
         ),
-      ),
-    );
+        actions: [
+          TextButton(
+            onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
+            child: Text(AppStrings.cancel,
+                style: TextStyle(color: AppColors.textMuted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+            onPressed: isSaving
+                ? null
+                : () async {
+                    final newAddress = addressController.text.trim();
+                    final newPincode = pincodeController.text.trim();
+                    final newName = nameController.text.trim();
+                    if (newAddress.isEmpty) {
+                      _snack('Please enter the address');
+                      return;
+                    }
+                    setDialogState(() => isSaving = true);
+                    final ok = await _submitAddressUpdate(
+                      homeId,
+                      newAddress,
+                      newPincode,
+                      homeName: newName.isNotEmpty ? newName : null,
+                      latitude: pinChanged ? pinLat : null,
+                      longitude: pinChanged ? pinLng : null,
+                    );
+                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+                    if (ok && mounted) {
+  await _fetchAppliances(homeId: homeId);
+  if (!mounted) return;
+  if (homeId == _currentHomeId) {
+    setState(_loadCachedCounts);
+    _notifySelectedHome();
+    _prefetchServiceCounts();
+    _prefetchAllApplianceProviders();
   }
+}
+                  },
+            child: isSaving
+                ? SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        color: AppColors.onPrimary, strokeWidth: 2))
+                : Text(AppStrings.save,
+                    style: TextStyle(color: AppColors.onPrimary)),
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
   // Creates a brand-new home on the backend and returns its homeId.
   Future<String?> _createNewHomeRecord({
@@ -2081,82 +2143,78 @@ class HomeTabState extends State<HomeTab> {
       color: AppColors.cardBg,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       onSelected: (value) {
-        if (value == -2) {
-          _openEditHomeDialog();
-          return;
-        }
-        if (value == -1) {
-          _openAddHomeDialog();
-          return;
-        }
-        if (value == _selectedHomeIndex) return;
-        setState(() {
-          _selectedHomeIndex = value;
-          _selectedHomeId = _homes[value]['id']?.toString();
-          _latestTickets = [];
-          _loadCachedCounts();
-        });
-        _notifySelectedHome();
-        _prefetchServiceCounts();
-        _prefetchAllApplianceProviders();
-        _fetchLatestTickets();
-      },
-      itemBuilder: (context) => [
-        for (int i = 0; i < _homes.length; i++)
-          if (!_isDefaultHome(_homes[i]))
-            PopupMenuItem<int>(
-              value: i,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 240),
-                child: Row(
-                  children: [
-                    Icon(
-                      i == _selectedHomeIndex
-                          ? Icons.check_circle_rounded
-                          : Icons.apartment_rounded,
-                      size: 18,
-                      color: i == _selectedHomeIndex
-                          ? AppColors.lightPrimary
-                          : AppColors.lightTextMuted,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(_homeLabel(_homes[i], i),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppText.lightCardTitle),
-                        ],
-                      ),
-                    ),
-                  ],
+  // 1000+ => edit icon of home (value - 1000)
+  if (value >= 1000) {
+    _openEditHomeDialog(index: value - 1000);
+    return;
+  }
+  if (value == -1) {
+    _openAddHomeDialog();
+    return;
+  }
+  if (value == _selectedHomeIndex) return;
+  setState(() {
+    _selectedHomeIndex = value;
+    _selectedHomeId = _homes[value]['id']?.toString();
+    _latestTickets = [];
+    _loadCachedCounts();
+  });
+  _notifySelectedHome();
+  _prefetchServiceCounts();
+  _prefetchAllApplianceProviders();
+  _fetchLatestTickets();
+},
+itemBuilder: (context) => [
+  for (int i = 0; i < _homes.length; i++)
+    if (!_isDefaultHome(_homes[i]))
+      PopupMenuItem<int>(
+        value: i,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 240),
+          child: Row(
+            children: [
+              Icon(
+                i == _selectedHomeIndex
+                    ? Icons.check_circle_rounded
+                    : Icons.apartment_rounded,
+                size: 18,
+                color: i == _selectedHomeIndex
+                    ? AppColors.lightPrimary
+                    : AppColors.lightTextMuted,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(_homeLabel(_homes[i], i),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.lightCardTitle),
+              ),
+              InkWell(
+                onTap: () => Navigator.pop(context, 1000 + i),
+                borderRadius: BorderRadius.circular(20),
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Icon(Icons.edit_outlined,
+                      size: 18, color: AppColors.lightPrimary),
                 ),
               ),
-            ),
-        const PopupMenuDivider(),
-        PopupMenuItem<int>(
-          value: -2,
-          child: Row(
-            children: [
-              Icon(Icons.edit_outlined, size: 18, color: AppColors.lightPrimary),
-              const SizedBox(width: 10),
-              const Text('Edit home', style: AppText.lightLink),
             ],
           ),
         ),
-        PopupMenuItem<int>(
-          value: -1,
-          child: Row(
-            children: [
-              Icon(Icons.add_circle_outline_rounded, size: 18, color: AppColors.lightPrimary),
-              const SizedBox(width: 10),
-              const Text(AppStrings.addNewBuilding, style: AppText.lightLink),
-            ],
-          ),
-        ),
+      ),
+  const PopupMenuDivider(),
+  PopupMenuItem<int>(
+    value: -1,
+    child: Row(
+      children: [
+        Icon(Icons.add_circle_outline_rounded,
+            size: 18, color: AppColors.lightPrimary),
+        const SizedBox(width: 10),
+        const Text(AppStrings.addNewBuilding, style: AppText.lightLink),
       ],
+    ),
+  ),
+],
       child: trigger ??
           Row(
             mainAxisSize: MainAxisSize.min,
@@ -2377,6 +2435,7 @@ class HomeTabState extends State<HomeTab> {
                         _currentPincode,
                         latitude: _searchLat,
                         longitude: _searchLng,
+                        homeId: _serviceHomeId,
                       );
                     },
                     child: Column(

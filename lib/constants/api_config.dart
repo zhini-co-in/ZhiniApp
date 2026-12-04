@@ -22,7 +22,7 @@ class ApiConfig {
     return q.toString();
   }
   static String get aiAssistUrl => '$baseUrl/product/ai';
-  static const String homeServicesUrl = '$baseUrl/service/home-services';
+  static const String homeServicesUrl = '$baseUrl/service/service';
   // existing pattern la irukura maari, homeId ah path la pass pannum
   static String homeUpdateUrl(String homeId) {
   if (homeId.isEmpty) {

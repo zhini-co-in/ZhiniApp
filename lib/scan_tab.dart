@@ -466,15 +466,24 @@ class _ScanTabState extends State<ScanTab> {
 
     final locationQuery = await _buildGpsLocationQuery() ?? '';
 
+// Registered home -> homeId anuppu (backend home oda lat/lng DB la irundhu edukkum)
+final registered = _currentHomeId != null &&
+    _effectiveAddress.trim().isNotEmpty &&
+    _effectiveAddress.trim().toLowerCase() != 'default';
+final homeQuery = registered
+    ? '&homeId=${Uri.encodeQueryComponent(_currentHomeId!)}'
+    : '';
+
     try {
       final response = await ApiClient.post(
-        '${ApiConfig.serviceLocatorUrl}'
-        '?brand=${Uri.encodeQueryComponent(_effectiveBrand ?? "")}'
-        '&product=${Uri.encodeQueryComponent(_resultLabel ?? "")}'
-        '&pincode=${Uri.encodeQueryComponent(_effectivePincode)}'
-        '&isUnderWarranty=$_isUnderWarrantyNow'
-        '$locationQuery',
-      );
+  '${ApiConfig.serviceLocatorUrl}'
+  '?brand=${Uri.encodeQueryComponent(_effectiveBrand ?? "")}'
+  '&product=${Uri.encodeQueryComponent(_resultLabel ?? "")}'
+  '&pincode=${Uri.encodeQueryComponent(_effectivePincode)}'
+  '&isUnderWarranty=$_isUnderWarrantyNow'
+  '$homeQuery'
+  '$locationQuery',
+);
       debugPrint('🔍 Service locator status: ${response.statusCode}');
 
       if (response.statusCode == 200) {

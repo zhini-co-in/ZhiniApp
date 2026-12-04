@@ -5,7 +5,9 @@
 // common service categories. Also lets the customer cancel a still-open
 // ticket with a reason (bottom sheet, quick-reason chips + custom text).
 //
-// Quick book uses the shared HomeServices (same as Home tab) — pincode only.
+// Quick book uses the shared HomeServices (same as Home tab).
+// Guest (unregistered) users see the LIGHT palette, registered users the
+// normal palette.
 
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -23,12 +25,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'models/home_model.dart';
 import 'services/location_helper.dart';
-// ---------------------------------------------------------------------
-// ADD THIS to lib/constants/api_config.dart (if not already present):
-//
-//   static String cancelTicketUrl() => '$baseUrl/cancel-ticket';
-//
-// ---------------------------------------------------------------------
 
 class ServiceTab extends StatefulWidget {
   final String mobileNumber;
@@ -74,10 +70,36 @@ class ServiceTabState extends State<ServiceTab> {
     return h != null && h.address.trim().toLowerCase() != 'default';
   }
 
+  // Guest (not registered) -> light palette
+  bool get _light => !_registered;
+
   double? get _searchLat =>
       _registered ? (_myHome()?.latitude ?? _gpsLat) : _gpsLat;
   double? get _searchLng =>
       _registered ? (_myHome()?.longitude ?? _gpsLng) : _gpsLng;
+
+        // Makes sure coordinates are available; tries GPS on demand (same as HomeTab).
+  Future<bool> _ensureLocation() async {
+    if (_searchLat != null && _searchLng != null) return true;
+    final p = await LocationHelper.current();
+    if (p == null || !mounted) return false;
+    setState(() {
+      _gpsLat = p.latitude;
+      _gpsLng = p.longitude;
+    });
+    _prefetchQuickBookCounts();
+    return _searchLat != null && _searchLng != null;
+  }
+
+  void _noLocationSnack() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+            'Could not get your location. Please turn on GPS and grant location permission.'),
+      ),
+    );
+  }
 
   static const List<Map<String, String>> _filterOptions = [
     {'key': 'all', 'label': AppStrings.filterAll},
@@ -90,7 +112,7 @@ class ServiceTabState extends State<ServiceTab> {
   static const double _defaultGstPercent = 18;
 
   // ---------------------------------------------------------------------
-  // QUICK BOOK COUNTS (shared HomeServices, pincode only)
+  // QUICK BOOK COUNTS (shared HomeServices)
   // ---------------------------------------------------------------------
   void _prefetchQuickBookCounts() {
     HomeServices.prefetchCounts(
@@ -100,6 +122,7 @@ class ServiceTabState extends State<ServiceTab> {
       },
       latitude: _searchLat,
       longitude: _searchLng,
+      homeId: _registered ? widget.homeId : null,
     );
   }
 
@@ -108,62 +131,65 @@ class ServiceTabState extends State<ServiceTab> {
     super.initState();
     _fetchTickets();
     _prefetchQuickBookCounts();
-    LocationHelper.current().then((p) {
+        LocationHelper.current().then((p) {
       if (p == null || !mounted) return;
-      _gpsLat = p.latitude;
-      _gpsLng = p.longitude;
+      setState(() {
+        _gpsLat = p.latitude;
+        _gpsLng = p.longitude;
+      });
       _prefetchQuickBookCounts();
     });
   }
 
-@override
-void didUpdateWidget(covariant ServiceTab oldWidget) {
-  super.didUpdateWidget(oldWidget);
-  if (oldWidget.pincode != widget.pincode || oldWidget.homeId != widget.homeId) {
-    setState(() => _quickBookCounts.clear());
+  @override
+  void didUpdateWidget(covariant ServiceTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pincode != widget.pincode ||
+        oldWidget.homeId != widget.homeId) {
+      setState(() => _quickBookCounts.clear());
+      _prefetchQuickBookCounts();
+    }
+    if (oldWidget.homeId != widget.homeId) {
+      _loadedOnce = false;
+      _fetchTickets();
+    }
+  }
+
+  Future<void> refresh() async {
+    if (!mounted) return;
     _prefetchQuickBookCounts();
+    await _fetchTickets(silent: true);
   }
-  if (oldWidget.homeId != widget.homeId) {
-    _loadedOnce = false;
-    _fetchTickets();
-  }
-}
 
-Future<void> refresh() async {
-  if (!mounted) return;
-  _prefetchQuickBookCounts();
-  await _fetchTickets(silent: true);
-}
+  // ---------------------------------------------------------------------
+  // FETCH TICKETS
+  // ---------------------------------------------------------------------
+  Future<void> _fetchTickets({bool silent = false}) async {
+    final homeId = widget.homeId;
+    if (homeId == null || homeId.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _tickets = [];
+          _loading = false;
+          _error = null;
+        });
+      }
+      return;
+    }
 
-// ---------------------------------------------------------------------
-// FETCH TICKETS
-// ---------------------------------------------------------------------
-Future<void> _fetchTickets({bool silent = false}) async {
-  final homeId = widget.homeId;
-  if (homeId == null || homeId.isEmpty) {
-    if (mounted) {
+    // Spinner first load-ku mattum. Aprom list appadiye irukkum.
+    final showSpinner = !silent && !_loadedOnce;
+    if (showSpinner) {
       setState(() {
-        _tickets = [];
-        _loading = false;
+        _loading = true;
         _error = null;
       });
     }
-    return;
-  }
 
-  // Spinner first load-ku mattum. Aprom list appadiye irukkum.
-  final showSpinner = !silent && !_loadedOnce;
-  if (showSpinner) {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-  }
-
-  try {
-    final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
-    final response = await ApiClient.get(
-        ApiConfig.customerBillingUrl(plainMobile, homeId: homeId));
+    try {
+      final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
+      final response = await ApiClient.get(
+          ApiConfig.customerBillingUrl(plainMobile, homeId: homeId));
 
       debugPrint('🎫 Service tickets status: ${response.statusCode}');
 
@@ -171,8 +197,10 @@ Future<void> _fetchTickets({bool silent = false}) async {
         final data = jsonDecode(response.body);
         if (data['success'] == true) {
           final rawData = data['data'];
-          final List rawList = rawData is List ? rawData : (rawData == null ? [] : [rawData]);
-          final tickets = rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          final List rawList =
+              rawData is List ? rawData : (rawData == null ? [] : [rawData]);
+          final tickets =
+              rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
           if (mounted) {
             setState(() {
               _tickets = tickets;
@@ -186,7 +214,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
         // Silent-ah irundha pazhaya list-ah azhikkaadha, error mattum ignore
         if (mounted && !(silent && _loadedOnce)) {
           setState(() {
-            _error = data['message']?.toString() ?? AppStrings.couldNotLoadTickets;
+            _error =
+                data['message']?.toString() ?? AppStrings.couldNotLoadTickets;
             _loading = false;
           });
         }
@@ -224,7 +253,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
       debugPrint('🚫 Cancel ticket status: ${response.statusCode}');
       debugPrint('🚫 Cancel ticket body: ${response.body}');
 
-      final data = response.statusCode == 200 ? jsonDecode(response.body) : null;
+      final data =
+          response.statusCode == 200 ? jsonDecode(response.body) : null;
       final ok = data != null && data['success'] == true;
 
       if (!mounted) return;
@@ -233,7 +263,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
         SnackBar(
           content: Text(ok
               ? AppStrings.ticketCancelledOk
-              : (data?['message']?.toString() ?? AppStrings.couldNotCancelTicket(response.statusCode))),
+              : (data?['message']?.toString() ??
+                  AppStrings.couldNotCancelTicket(response.statusCode))),
           backgroundColor: ok ? AppColors.success : AppColors.danger,
         ),
       );
@@ -255,7 +286,11 @@ Future<void> _fetchTickets({bool silent = false}) async {
   // Defensive extraction helpers
   // -----------------------------------------------------------------------
   String _statusOf(Map<String, dynamic> t) =>
-      (t['status'] ?? t['billing']?['status'])?.toString().trim().toLowerCase() ?? 'unknown';
+      (t['status'] ?? t['billing']?['status'])
+          ?.toString()
+          .trim()
+          .toLowerCase() ??
+      'unknown';
 
   String _statusBucket(String status) {
     switch (status) {
@@ -283,7 +318,9 @@ Future<void> _fetchTickets({bool silent = false}) async {
 
   List<Map<String, dynamic>> get _filteredTickets {
     if (_selectedFilter == 'all') return _tickets;
-    return _tickets.where((t) => _statusBucket(_statusOf(t)) == _selectedFilter).toList();
+    return _tickets
+        .where((t) => _statusBucket(_statusOf(t)) == _selectedFilter)
+        .toList();
   }
 
   Color _statusColor(String status) {
@@ -383,7 +420,17 @@ Future<void> _fetchTickets({bool silent = false}) async {
   bool _isJunk(String? s) {
     if (s == null) return true;
     final v = s.trim().toLowerCase();
-    const junk = {'', 'n/a', 'na', 'null', 'none', '-', 'default', 'room', 'room default'};
+    const junk = {
+      '',
+      'n/a',
+      'na',
+      'null',
+      'none',
+      '-',
+      'default',
+      'room',
+      'room default'
+    };
     return junk.contains(v);
   }
 
@@ -403,7 +450,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
         if (!_isJunk(name)) return name;
       }
     }
-    final billingProduct = t['billing'] is Map ? t['billing']['productName']?.toString() : null;
+    final billingProduct =
+        t['billing'] is Map ? t['billing']['productName']?.toString() : null;
     if (!_isJunk(billingProduct)) return billingProduct!;
     return AppStrings.serviceRequest;
   }
@@ -433,7 +481,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
     final billing = t['billing'];
     if (billing is! Map) return _BillBreakdown.empty();
 
-    final laborCharge = _asNum(billing['laborCharge'] ?? billing['labourCharge']) ?? 0;
+    final laborCharge =
+        _asNum(billing['laborCharge'] ?? billing['labourCharge']) ?? 0;
     final partsCost = _asNum(billing['partsCost']);
 
     final partsUsed = billing['partsUsed'];
@@ -441,7 +490,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
     if (partsUsed is List) {
       for (final p in partsUsed) {
         if (p is Map) {
-          final name = p['name']?.toString() ?? p['partName']?.toString() ?? 'Part';
+          final name =
+              p['name']?.toString() ?? p['partName']?.toString() ?? 'Part';
           final cost = _asNum(p['cost'] ?? p['amount'] ?? p['price']);
           if (cost != null) partLines.add(_BillLine(name, cost));
         }
@@ -453,7 +503,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
 
     if (partLines.isEmpty && partsSubtotal > 0) {
       final count = partsUsed is List ? partsUsed.length : 0;
-      partLines.add(_BillLine(count > 0 ? 'Parts ($count)' : 'Parts', partsSubtotal));
+      partLines.add(
+          _BillLine(count > 0 ? 'Parts ($count)' : 'Parts', partsSubtotal));
     }
 
     final lines = <_BillLine>[
@@ -467,7 +518,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
     final gstPercent = _asNum(billing['gstPercent']) ?? _defaultGstPercent;
     final gstAmount = explicitGstAmount ?? (subtotal * gstPercent / 100);
 
-    final backendTotal = _asNum(billing['totalAmount'] ?? billing['total'] ?? billing['amount']);
+    final backendTotal =
+        _asNum(billing['totalAmount'] ?? billing['total'] ?? billing['amount']);
     final total = backendTotal ?? (subtotal + gstAmount);
 
     return _BillBreakdown(
@@ -513,7 +565,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
                         color: AppColors.primary.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: Icon(Icons.receipt_long_rounded, color: AppColors.primary, size: 20),
+                      child: Icon(Icons.receipt_long_rounded,
+                          color: AppColors.primary, size: 20),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -522,7 +575,9 @@ Future<void> _fetchTickets({bool silent = false}) async {
                         children: [
                           Text(AppStrings.invoice,
                               style: TextStyle(
-                                  color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w700)),
+                                  color: AppColors.textPrimary,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700)),
                           if (ticketId != null && ticketId.isNotEmpty)
                             Text('#$ticketId', style: AppText.caption),
                         ],
@@ -531,11 +586,14 @@ Future<void> _fetchTickets({bool silent = false}) async {
                     if (date != null) Text(date, style: AppText.caption),
                   ],
                 ),
-                if (bill.productName != null && bill.productName!.isNotEmpty) ...[
+                if (bill.productName != null &&
+                    bill.productName!.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(bill.productName!,
                       style: TextStyle(
-                          color: AppColors.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w600)),
+                          color: AppColors.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600)),
                 ],
                 const SizedBox(height: 14),
                 _dashedDivider(),
@@ -543,7 +601,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
                 if (bill.lines.isEmpty)
                   const Padding(
                     padding: EdgeInsets.only(bottom: 10),
-                    child: Text(AppStrings.noItemizedBreakdown, style: AppText.caption),
+                    child: Text(AppStrings.noItemizedBreakdown,
+                        style: AppText.caption),
                   ),
                 ...bill.lines.map((l) => Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -551,10 +610,14 @@ Future<void> _fetchTickets({bool silent = false}) async {
                         children: [
                           Expanded(
                             child: Text(l.label,
-                                style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                                style: TextStyle(
+                                    color: AppColors.textSecondary,
+                                    fontSize: 13.5)),
                           ),
                           Text(money(l.amount),
-                              style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                              style: TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 13.5)),
                         ],
                       ),
                     )),
@@ -563,18 +626,29 @@ Future<void> _fetchTickets({bool silent = false}) async {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    Text(AppStrings.subtotal, style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                    Text(AppStrings.subtotal,
+                        style: TextStyle(
+                            color: AppColors.textSecondary, fontSize: 13.5)),
                     const Spacer(),
-                    Text(money(bill.subtotal), style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                    Text(money(bill.subtotal),
+                        style: TextStyle(
+                            color: AppColors.textSecondary, fontSize: 13.5)),
                   ],
                 ),
                 const SizedBox(height: 6),
                 Row(
                   children: [
-                    Text(AppStrings.gstLabel((bill.gstPercent % 1 == 0 ? bill.gstPercent.toStringAsFixed(0) : bill.gstPercent).toString()),
-                        style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                    Text(
+                        AppStrings.gstLabel((bill.gstPercent % 1 == 0
+                                ? bill.gstPercent.toStringAsFixed(0)
+                                : bill.gstPercent)
+                            .toString()),
+                        style: TextStyle(
+                            color: AppColors.textSecondary, fontSize: 13.5)),
                     const Spacer(),
-                    Text(money(bill.gstAmount), style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5)),
+                    Text(money(bill.gstAmount),
+                        style: TextStyle(
+                            color: AppColors.textSecondary, fontSize: 13.5)),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -583,20 +657,29 @@ Future<void> _fetchTickets({bool silent = false}) async {
                 Row(
                   children: [
                     Text(AppStrings.total,
-                        style: TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w700)),
+                        style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700)),
                     const Spacer(),
                     Text(money(bill.total),
-                        style: TextStyle(color: AppColors.primary, fontSize: 17, fontWeight: FontWeight.w800)),
+                        style: TextStyle(
+                            color: AppColors.primary,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800)),
                   ],
                 ),
                 if (bill.warrantyDays != null) ...[
                   const SizedBox(height: 14),
                   Row(
                     children: [
-                      Icon(Icons.verified_user_outlined, size: 13, color: AppColors.textMuted),
+                      Icon(Icons.verified_user_outlined,
+                          size: 13, color: AppColors.textMuted),
                       const SizedBox(width: 5),
                       Expanded(
-                        child: Text(AppStrings.warrantyOnService(bill.warrantyDays), style: AppText.caption),
+                        child: Text(
+                            AppStrings.warrantyOnService(bill.warrantyDays),
+                            style: AppText.caption),
                       ),
                     ],
                   ),
@@ -610,7 +693,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
                   alignment: Alignment.centerRight,
                   child: TextButton(
                     onPressed: () => Navigator.of(ctx).pop(),
-                    child: Text(AppStrings.close, style: TextStyle(color: AppColors.primary)),
+                    child: Text(AppStrings.close,
+                        style: TextStyle(color: AppColors.primary)),
                   ),
                 ),
               ],
@@ -628,13 +712,15 @@ Future<void> _fetchTickets({bool silent = false}) async {
         builder: (context, constraints) {
           const dashWidth = 5.0;
           const dashSpace = 4.0;
-          final count = (constraints.maxWidth / (dashWidth + dashSpace)).floor();
+          final count =
+              (constraints.maxWidth / (dashWidth + dashSpace)).floor();
           return Row(
             children: List.generate(
               count,
               (_) => Padding(
                 padding: const EdgeInsets.only(right: dashSpace),
-                child: Container(width: dashWidth, height: 1, color: AppColors.borderSubtle),
+                child: Container(
+                    width: dashWidth, height: 1, color: AppColors.borderSubtle),
               ),
             ),
           );
@@ -660,11 +746,13 @@ Future<void> _fetchTickets({bool silent = false}) async {
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+          padding:
+              EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
           child: Container(
             decoration: BoxDecoration(
               color: AppColors.cardBg,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
             ),
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
             child: Column(
@@ -694,7 +782,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
                         color: AppColors.danger.withValues(alpha: 0.12),
                         shape: BoxShape.circle,
                       ),
-                      child: Icon(Icons.cancel_rounded, color: AppColors.danger, size: 20),
+                      child: Icon(Icons.cancel_rounded,
+                          color: AppColors.danger, size: 20),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -703,8 +792,11 @@ Future<void> _fetchTickets({bool silent = false}) async {
                         children: [
                           Text(AppStrings.cancelThisTicket,
                               style: TextStyle(
-                                  color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w700)),
-                          Text(AppStrings.ticketNumber(ticketId), style: AppText.caption),
+                                  color: AppColors.textPrimary,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700)),
+                          Text(AppStrings.ticketNumber(ticketId),
+                              style: AppText.caption),
                         ],
                       ),
                     ),
@@ -715,7 +807,9 @@ Future<void> _fetchTickets({bool silent = false}) async {
                 // ---- Quick reason chips ----
                 Text(AppStrings.quickReasons,
                     style: TextStyle(
-                        color: AppColors.textSecondary, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                        color: AppColors.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600)),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -730,19 +824,26 @@ Future<void> _fetchTickets({bool silent = false}) async {
                         });
                       },
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: isSelected ? AppColors.danger.withValues(alpha: 0.12) : AppColors.scaffoldBg,
+                          color: isSelected
+                              ? AppColors.danger.withValues(alpha: 0.12)
+                              : AppColors.scaffoldBg,
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
-                            color: isSelected ? AppColors.danger : AppColors.borderSubtle,
+                            color: isSelected
+                                ? AppColors.danger
+                                : AppColors.borderSubtle,
                           ),
                         ),
                         child: Text(r,
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w500,
-                              color: isSelected ? AppColors.danger : AppColors.textSecondary,
+                              color: isSelected
+                                  ? AppColors.danger
+                                  : AppColors.textSecondary,
                             )),
                       ),
                     );
@@ -753,13 +854,17 @@ Future<void> _fetchTickets({bool silent = false}) async {
                 // ---- Custom reason field ----
                 Text(AppStrings.orTypeYourOwnReason,
                     style: TextStyle(
-                        color: AppColors.textSecondary, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                        color: AppColors.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600)),
                 const SizedBox(height: 8),
                 TextField(
                   controller: reasonController,
                   maxLines: 3,
-                  onChanged: (_) => setSheetState(() => selectedQuickReason = null),
-                  style: TextStyle(color: AppColors.textPrimary, fontSize: 13.5),
+                  onChanged: (_) =>
+                      setSheetState(() => selectedQuickReason = null),
+                  style:
+                      TextStyle(color: AppColors.textPrimary, fontSize: 13.5),
                   decoration: InputDecoration(
                     hintText: AppStrings.tellUsWhy,
                     hintStyle: AppText.faintCaption,
@@ -783,7 +888,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    Icon(Icons.info_outline_rounded, size: 13, color: AppColors.textMuted),
+                    Icon(Icons.info_outline_rounded,
+                        size: 13, color: AppColors.textMuted),
                     const SizedBox(width: 5),
                     Expanded(
                       child: Text(AppStrings.technicianWillBeNotified,
@@ -803,9 +909,11 @@ Future<void> _fetchTickets({bool silent = false}) async {
                           foregroundColor: AppColors.textSecondary,
                           side: BorderSide(color: AppColors.borderSubtle),
                           padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12)),
                         ),
-                        child: const Text(AppStrings.keepTicket, style: TextStyle(fontWeight: FontWeight.w600)),
+                        child: const Text(AppStrings.keepTicket,
+                            style: TextStyle(fontWeight: FontWeight.w600)),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -815,7 +923,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
                           final reason = reasonController.text.trim();
                           if (reason.isEmpty) {
                             ScaffoldMessenger.of(ctx).showSnackBar(
-                              const SnackBar(content: Text(AppStrings.pleaseAddReason)),
+                              const SnackBar(
+                                  content: Text(AppStrings.pleaseAddReason)),
                             );
                             return;
                           }
@@ -827,9 +936,11 @@ Future<void> _fetchTickets({bool silent = false}) async {
                           foregroundColor: AppColors.textPrimary,
                           elevation: 0,
                           padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12)),
                         ),
-                        child: const Text(AppStrings.confirmCancel, style: TextStyle(fontWeight: FontWeight.w600)),
+                        child: const Text(AppStrings.confirmCancel,
+                            style: TextStyle(fontWeight: FontWeight.w600)),
                       ),
                     ),
                   ],
@@ -847,8 +958,11 @@ Future<void> _fetchTickets({bool silent = false}) async {
   // -----------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
+    final light = _light;
+    final spinnerColor = light ? AppColors.lightPrimary : AppColors.primary;
+
     return Scaffold(
-      backgroundColor: AppColors.scaffoldBg,
+      backgroundColor: light ? AppColors.lightBg : AppColors.scaffoldBg,
       body: SafeArea(
         child: Column(
           children: [
@@ -857,19 +971,27 @@ Future<void> _fetchTickets({bool silent = false}) async {
               child: _buildHeader(),
             ),
             const SizedBox(height: 12),
-            _filterChipsRow(),
-            const SizedBox(height: 4),
+Opacity(
+  opacity: _registered ? 1 : 0.4,
+  child: IgnorePointer(
+    ignoring: !_registered,
+    child: _filterChipsRow(),
+  ),
+),
+const SizedBox(height: 4),
             Expanded(
               child: RefreshIndicator(
-                color: AppColors.primary,
-                backgroundColor: AppColors.cardBg,
+                color: spinnerColor,
+                backgroundColor: light ? Colors.white : AppColors.cardBg,
                 onRefresh: refresh,
                 child: _loading
                     ? ListView(
                         physics: const AlwaysScrollableScrollPhysics(),
                         children: [
                           const SizedBox(height: 120),
-                          Center(child: CircularProgressIndicator(color: AppColors.primary)),
+                          Center(
+                              child: CircularProgressIndicator(
+                                  color: spinnerColor)),
                         ],
                       )
                     : ListView(
@@ -878,23 +1000,40 @@ Future<void> _fetchTickets({bool silent = false}) async {
                         children: [
                           if (_error != null) ...[
                             const SizedBox(height: 40),
-                            Icon(Icons.wifi_off_rounded, color: AppColors.textFaint, size: 36),
+                            Icon(Icons.wifi_off_rounded,
+                                color: light
+                                    ? AppColors.lightTextMuted
+                                    : AppColors.textFaint,
+                                size: 36),
                             const SizedBox(height: 12),
-                            Text(_error!, textAlign: TextAlign.center, style: AppText.caption),
+                            Text(_error!,
+                                textAlign: TextAlign.center,
+                                style: light
+                                    ? AppText.lightCaption
+                                    : AppText.caption),
                             const SizedBox(height: 40),
                           ] else if (_filteredTickets.isEmpty) ...[
-                            const SizedBox(height: 30),
-                            Icon(Icons.receipt_long_rounded, color: AppColors.textFaint, size: 36),
-                            const SizedBox(height: 12),
-                            Text(
-                              _tickets.isEmpty
-                                  ? AppStrings.noTicketsYet
-                                  : AppStrings.noTicketsMatchFilter,
-                              textAlign: TextAlign.center,
-                              style: AppText.faintCaption,
-                            ),
-                            const SizedBox(height: 30),
-                          ] else ...[
+  const SizedBox(height: 30),
+  Opacity(
+    opacity: _registered ? 1 : 0.4,
+    child: Column(
+      children: [
+        Icon(Icons.receipt_long_rounded,
+            color: light ? AppColors.lightTextMuted : AppColors.textFaint,
+            size: 36),
+        const SizedBox(height: 12),
+        Text(
+          _tickets.isEmpty
+              ? AppStrings.noTicketsYet
+              : AppStrings.noTicketsMatchFilter,
+          textAlign: TextAlign.center,
+          style: light ? AppText.lightCaption : AppText.faintCaption,
+        ),
+      ],
+    ),
+  ),
+  const SizedBox(height: 30),
+] else ...[
                             ..._filteredTickets.map((t) => Padding(
                                   padding: const EdgeInsets.only(bottom: 12),
                                   child: _ticketCard(t),
@@ -925,11 +1064,14 @@ Future<void> _fetchTickets({bool silent = false}) async {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Appliance & Gadget Services', style: AppText.lightSectionTitle),
+            const Text('Appliance & Gadget Services',
+                style: AppText.lightSectionTitle),
             const SizedBox(height: 4),
-            const Text('Doorstep diagnosis & expert repair', style: AppText.lightCaption),
+            const Text('Doorstep diagnosis & expert repair',
+                style: AppText.lightCaption),
             const SizedBox(height: 12),
-            ServiceGroupGrid(groups: groups, compact: true, onTap: _openServiceGroup),
+            ServiceGroupGrid(
+                groups: groups, compact: true, onTap: _openServiceGroup),
           ],
         );
       },
@@ -947,7 +1089,12 @@ Future<void> _fetchTickets({bool silent = false}) async {
   }
 
   // Tap on an appliance -> nearby service providers
-  void _openApplianceService(String name) {
+  Future<void> _openApplianceService(String name) async {
+    if (!await _ensureLocation()) {
+      _noLocationSnack();
+      return;
+    }
+    if (!mounted) return;
     showDeviceServiceSheet(
       context,
       DeviceEntry(
@@ -975,6 +1122,7 @@ Future<void> _fetchTickets({bool silent = false}) async {
 
   Widget _buildHeader() {
     final city = widget.address.split(',').first.trim();
+    final light = _light;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -982,9 +1130,16 @@ Future<void> _fetchTickets({bool silent = false}) async {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(AppStrings.service, style: TextStyle(color: AppColors.textPrimary, fontSize: 20, fontWeight: FontWeight.bold)),
+              Text(AppStrings.service,
+                  style: TextStyle(
+                      color: light
+                          ? AppColors.lightTextDark
+                          : AppColors.textPrimary,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold)),
               const SizedBox(height: 2),
-              Text(AppStrings.ticketsSummary(city, _tickets.length), style: AppText.caption),
+              Text(AppStrings.ticketsSummary(city, _tickets.length),
+                  style: light ? AppText.lightCaption : AppText.caption),
             ],
           ),
         ),
@@ -993,6 +1148,9 @@ Future<void> _fetchTickets({bool silent = false}) async {
   }
 
   Widget _filterChipsRow() {
+    final light = _light;
+    final accent = light ? AppColors.lightPrimary : AppColors.primary;
+
     return SizedBox(
       height: 44,
       child: ListView.separated(
@@ -1010,16 +1168,26 @@ Future<void> _fetchTickets({bool silent = false}) async {
               alignment: Alignment.center,
               padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(
-                color: isSelected ? AppColors.primary : AppColors.cardBg,
+                color: isSelected
+                    ? accent
+                    : (light ? Colors.white : AppColors.cardBg),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: isSelected ? AppColors.primary : AppColors.borderMuted),
+                border: Border.all(
+                  color: isSelected
+                      ? accent
+                      : (light ? AppColors.lightBorder : AppColors.borderMuted),
+                ),
               ),
               child: Text(
                 option['label']!,
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: isSelected ? AppColors.onPrimary : AppColors.textSecondary,
+                  color: isSelected
+                      ? (light ? Colors.white : AppColors.onPrimary)
+                      : (light
+                          ? AppColors.lightTextMuted
+                          : AppColors.textSecondary),
                 ),
               ),
             ),
@@ -1030,7 +1198,12 @@ Future<void> _fetchTickets({bool silent = false}) async {
   }
 
   Widget _sectionHeader(String title) {
-    return Text(title, style: TextStyle(color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8));
+    return Text(title,
+        style: TextStyle(
+            color: _light ? AppColors.lightTextMuted : AppColors.textMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.8));
   }
 
   Widget _ticketCard(Map<String, dynamic> t) {
@@ -1042,7 +1215,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
     final date = _formattedDate(t);
     final bill = _billFor(t);
     final hasBill = t['billing'] is Map;
-    final isCancellable = _statusBucket(status) == 'open' || _statusBucket(status) == 'in_progress';
+    final isCancellable = _statusBucket(status) == 'open' ||
+        _statusBucket(status) == 'in_progress';
 
     return Container(
       decoration: BoxDecoration(
@@ -1063,17 +1237,22 @@ Future<void> _fetchTickets({bool silent = false}) async {
                   children: [
                     Text(
                       serviceLabel,
-                      style: TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w600),
+                      style: TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600),
                     ),
                     if (ticketId != null && ticketId.isNotEmpty) ...[
                       const SizedBox(height: 3),
-                      Text(AppStrings.ticketNumber(ticketId), style: AppText.caption),
+                      Text(AppStrings.ticketNumber(ticketId),
+                          style: AppText.caption),
                     ],
                   ],
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
@@ -1083,7 +1262,11 @@ Future<void> _fetchTickets({bool silent = false}) async {
                   children: [
                     Icon(_statusIcon(status), size: 13, color: color),
                     const SizedBox(width: 5),
-                    Text(_statusLabel(status), style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w600)),
+                    Text(_statusLabel(status),
+                        style: TextStyle(
+                            color: color,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600)),
                   ],
                 ),
               ),
@@ -1102,7 +1285,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.call_rounded, size: 14, color: AppColors.primary),
+                          Icon(Icons.call_rounded,
+                              size: 14, color: AppColors.primary),
                           const SizedBox(width: 5),
                           Text(
                             phone,
@@ -1119,7 +1303,8 @@ Future<void> _fetchTickets({bool silent = false}) async {
                   ),
                 if (phone != null && date != null) const SizedBox(width: 14),
                 if (date != null) ...[
-                  Icon(Icons.event_rounded, size: 14, color: AppColors.textMuted),
+                  Icon(Icons.event_rounded,
+                      size: 14, color: AppColors.textMuted),
                   const SizedBox(width: 5),
                   Text(date, style: AppText.caption),
                 ],
@@ -1144,14 +1329,19 @@ Future<void> _fetchTickets({bool silent = false}) async {
                         children: [
                           Text(AppStrings.total,
                               style: TextStyle(
-                                  color: AppColors.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w700)),
+                                  color: AppColors.textPrimary,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700)),
                           const SizedBox(width: 5),
-                          Icon(Icons.receipt_long_rounded, size: 14, color: AppColors.textMuted),
+                          Icon(Icons.receipt_long_rounded,
+                              size: 14, color: AppColors.textMuted),
                           const SizedBox(width: 6),
                           Text(
                             '₹${bill.total.toStringAsFixed(bill.total % 1 == 0 ? 0 : 2)}',
                             style: TextStyle(
-                                color: AppColors.primary, fontSize: 14.5, fontWeight: FontWeight.w700),
+                                color: AppColors.primary,
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700),
                           ),
                         ],
                       ),
@@ -1163,20 +1353,25 @@ Future<void> _fetchTickets({bool silent = false}) async {
                   GestureDetector(
                     onTap: () => _showCancelDialog(context, t),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
                       decoration: BoxDecoration(
                         color: AppColors.danger.withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: AppColors.danger.withValues(alpha: 0.4)),
+                        border: Border.all(
+                            color: AppColors.danger.withValues(alpha: 0.4)),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.close_rounded, size: 13, color: AppColors.danger),
+                          Icon(Icons.close_rounded,
+                              size: 13, color: AppColors.danger),
                           const SizedBox(width: 4),
                           Text(AppStrings.cancel,
                               style: TextStyle(
-                                  color: AppColors.danger, fontSize: 12, fontWeight: FontWeight.w700)),
+                                  color: AppColors.danger,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700)),
                         ],
                       ),
                     ),
@@ -1194,6 +1389,7 @@ Future<void> _fetchTickets({bool silent = false}) async {
   // ---------------------------------------------------------------------
   Widget _buildQuickBookGrid() {
     final categories = HomeServices.categories;
+    final light = _light;
 
     return GridView.builder(
       shrinkWrap: true,
@@ -1211,17 +1407,38 @@ Future<void> _fetchTickets({bool silent = false}) async {
         final count = _quickBookCounts[type];
         final color = cat['color'] as Color;
         return InkWell(
-          onTap: () => HomeServices.openSheet(
-            context,
-            cat,
-            widget.pincode,
-            latitude: _searchLat,
-            longitude: _searchLng,
-          ),
+                    onTap: () async {
+            if (!await _ensureLocation()) {
+              _noLocationSnack();
+              return;
+            }
+            if (!mounted) return;
+            HomeServices.openSheet(
+              context,
+              cat,
+              widget.pincode,
+              latitude: _searchLat,
+              longitude: _searchLng,
+              homeId: _registered ? widget.homeId : null,
+            );
+          },
           borderRadius: BorderRadius.circular(14),
           child: Container(
             padding: const EdgeInsets.all(12),
-            decoration: AppDecor.flatCard(radius: 14),
+            decoration: light
+                ? BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.lightBorder),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x14000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                  )
+                : AppDecor.flatCard(radius: 14),
             child: Row(
               children: [
                 Container(
@@ -1243,13 +1460,22 @@ Future<void> _fetchTickets({bool silent = false}) async {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                              color: AppColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                              color: light
+                                  ? AppColors.lightTextDark
+                                  : AppColors.textPrimary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600)),
                       const SizedBox(height: 2),
-                      Text(count == null ? '...' : AppStrings.availableNow(count),
+                      Text(
+                          count == null
+                              ? '...'
+                              : AppStrings.availableNow(count),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                              color: AppColors.success, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                              color: AppColors.success,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600)),
                     ],
                   ),
                 ),

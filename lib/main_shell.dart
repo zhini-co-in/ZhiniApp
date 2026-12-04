@@ -88,7 +88,7 @@ class _MainShellState extends State<MainShell> {
   }
 
   void _switchTab(int index) {
-    if (!_hasHome && (index == _Slot.devices || index == _Slot.service)) {
+    if (!_hasHome && index == _Slot.devices) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please add your home first.')),
       );
@@ -111,7 +111,7 @@ class _MainShellState extends State<MainShell> {
     if (hasHome == _hasHome) return;
     setState(() {
       _hasHome = hasHome;
-      if (!hasHome && (_currentIndex == _Slot.devices || _currentIndex == _Slot.service)) {
+      if (!hasHome && _currentIndex == _Slot.devices) {
         _currentIndex = _Slot.home;
       }
     });
@@ -269,8 +269,7 @@ class _MainShellState extends State<MainShell> {
                 _navItem(icon: Icons.home_outlined, label: 'Home', slot: _Slot.home),
                 if (_hasHome)
                   _navItem(icon: Icons.devices_other_outlined, label: 'Devices', slot: _Slot.devices),
-                if (_hasHome)
-                  _navItem(icon: Icons.work_outline_rounded, label: 'Services', slot: _Slot.service), // briefcase
+                _navItem(icon: Icons.work_outline_rounded, label: 'Services', slot: _Slot.service), // briefcase (guest ku kooda)// briefcase (guest ku kooda)
                 _navItem(icon: Icons.person_outline_rounded, label: 'Profile', slot: _Slot.profile),
               ],
             ),

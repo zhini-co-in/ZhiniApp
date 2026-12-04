@@ -39,6 +39,7 @@ import 'utils/warranty_utils.dart';
 import 'theme/text_scale_controller.dart';
 import 'warranty_vault_screen.dart';
 import 'services/account_service.dart';
+import 'map_picker_screen.dart';
 
 // Optional, backend-fed extras. Leave null/default until you have a real
 // source for them — the UI degrades gracefully either way.
@@ -407,23 +408,34 @@ class _ProfileTabState extends State<ProfileTab> {
     return null;
   }
 
-  void _openEditAddressDialog(Map<String, dynamic> home) {
-    final addressController = TextEditingController(text: home['address']?.toString() ?? '');
-    final pincodeController = TextEditingController(text: home['pincode']?.toString() ?? '');
-    final homeId = home['id']?.toString();
-    bool isSaving = false;
+void _openEditAddressDialog(Map<String, dynamic> home) {
+  final savedName = home['homeName']?.toString().trim() ?? '';
+  final nameController = TextEditingController(
+      text: savedName.toLowerCase() == 'default home' ? '' : savedName);
+  final addressController = TextEditingController(text: home['address']?.toString() ?? '');
+  final pincodeController = TextEditingController(text: home['pincode']?.toString() ?? '');
+  final homeId = home['id']?.toString();
 
-    showDialog(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          backgroundColor: AppColors.cardBg,
-          shape: AppDecor.dialogShape,
-          title: Text(AppStrings.editAddress, style: AppText.dialogTitle),
-          content: Column(
+  // Saved pin; changes only if the user picks a new one on the map.
+  double? pinLat = double.tryParse(home['latitude']?.toString() ?? '');
+  double? pinLng = double.tryParse(home['longitude']?.toString() ?? '');
+  bool pinChanged = false;
+  bool isSaving = false;
+
+  showDialog(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setDialogState) => AlertDialog(
+        backgroundColor: AppColors.cardBg,
+        shape: AppDecor.dialogShape,
+        title: const Text('Edit home', style: AppText.dialogTitle),
+        content: SingleChildScrollView(
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              AppDialogField(controller: nameController, hint: 'Home name'),
+              const SizedBox(height: 10),
               AppDialogField(controller: addressController, hint: AppStrings.address),
               const SizedBox(height: 10),
               AppDialogField(
@@ -431,56 +443,102 @@ class _ProfileTabState extends State<ProfileTab> {
                   hint: AppStrings.pincode,
                   keyboardType: TextInputType.number,
                   maxLength: 6),
+              const SizedBox(height: 4),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          final loc = await Navigator.push<PickedLocation>(
+                            dialogContext,
+                            MaterialPageRoute(
+                              builder: (_) => MapPickerScreen(
+                                initialLat: pinLat,
+                                initialLng: pinLng,
+                                useGpsIfNoStart: pinLat == null,
+                              ),
+                            ),
+                          );
+                          if (loc == null) return;
+                          setDialogState(() {
+                            pinLat = loc.lat;
+                            pinLng = loc.lng;
+                            pinChanged = true;
+                            if (loc.address.isNotEmpty) {
+                              addressController.text = loc.address;
+                            }
+                            if (loc.pincode.isNotEmpty) {
+                              pincodeController.text = loc.pincode;
+                            }
+                          });
+                        },
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: AppColors.primary),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  icon: Icon(Icons.map_outlined, size: 18, color: AppColors.primary),
+                  label: Text(
+                    pinChanged ? 'Location updated ✓' : 'Update location on map',
+                    style: TextStyle(color: AppColors.primary),
+                  ),
+                ),
+              ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
-              child: Text(AppStrings.cancel, style: TextStyle(color: AppColors.textMuted)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-              onPressed: isSaving
-                  ? null
-                  : () async {
-                      final newAddress = addressController.text.trim();
-                      final newPincode = pincodeController.text.trim();
-                      if (newAddress.isEmpty || homeId == null) {
-                        ScaffoldMessenger.of(context)
-                            .showSnackBar(const SnackBar(content: Text(AppStrings.enterAddress)));
-                        return;
-                      }
-                      setDialogState(() => isSaving = true);
-                      final result = await EntityUpdateService.update(
-                        homeId: homeId,
-                        address: newAddress,
-                        pincode: newPincode.isNotEmpty ? newPincode : null,
-                      );
-                      if (dialogContext.mounted) Navigator.pop(dialogContext);
-                      if (!mounted) return;
-                      if (result['success'] == true) {
-                        await _refreshHomes(homeId: homeId); // only this home
-                      }
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                            content: Text(result['success'] == true
-                                ? AppStrings.addressUpdated
-                                : (result['message']?.toString() ?? AppStrings.addressUpdateFailed))),
-                      );
-                    },
-              child: isSaving
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(color: AppColors.textPrimary, strokeWidth: 2))
-                  : Text(AppStrings.save, style: TextStyle(color: AppColors.textPrimary)),
-            ),
-          ],
         ),
+        actions: [
+          TextButton(
+            onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
+            child: Text(AppStrings.cancel, style: TextStyle(color: AppColors.textMuted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+            onPressed: isSaving
+                ? null
+                : () async {
+                    final newName = nameController.text.trim();
+                    final newAddress = addressController.text.trim();
+                    final newPincode = pincodeController.text.trim();
+                    if (newAddress.isEmpty || homeId == null) {
+                      ScaffoldMessenger.of(context)
+                          .showSnackBar(const SnackBar(content: Text(AppStrings.enterAddress)));
+                      return;
+                    }
+                    setDialogState(() => isSaving = true);
+                    final result = await EntityUpdateService.update(
+                      homeId: homeId,
+                      address: newAddress,
+                      homeName: newName.isNotEmpty ? newName : null,
+                      pincode: newPincode.isNotEmpty ? newPincode : null,
+                      latitude: pinChanged ? pinLat : null,
+                      longitude: pinChanged ? pinLng : null,
+                    );
+                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+                    if (!mounted) return;
+                    if (result['success'] == true) {
+                      await _refreshHomes(homeId: homeId); // only this home
+                    }
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                          content: Text(result['success'] == true
+                              ? AppStrings.addressUpdated
+                              : (result['message']?.toString() ?? AppStrings.addressUpdateFailed))),
+                    );
+                  },
+            child: isSaving
+                ? SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(color: AppColors.textPrimary, strokeWidth: 2))
+                : Text(AppStrings.save, style: TextStyle(color: AppColors.textPrimary)),
+          ),
+        ],
       ),
-    );
-  }
+    ),
+  );
+}
 
   // ---------------------------------------------------------------------
   // SIMPLE "COMING SOON" ROW DESTINATION for sections with no backend yet

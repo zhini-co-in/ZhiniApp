@@ -554,11 +554,17 @@ String _nearbyCacheKey(DeviceEntry e) {
 }
 
 // Pincode irundha pincode, illa na GPS lat/lng anuppum.
+bool _isRegisteredHome(DeviceEntry e) =>
+    e.homeId != null &&
+    e.homeId!.isNotEmpty &&
+    e.homeAddress.trim().toLowerCase() != 'default';
+
 Map<String, dynamic> _nearbyBody(DeviceEntry e) => {
       'brand': e.brand,
       'product': e.product,
       'isUnderWarranty': e.isUnderWarranty,
       if (e.pincode.isNotEmpty) 'pincode': e.pincode,
+      if (_isRegisteredHome(e)) 'homeId': e.homeId, // 👈 NEW
       if (e.latitude != null && e.longitude != null) ...{
         'latitude': e.latitude,
         'longitude': e.longitude,
