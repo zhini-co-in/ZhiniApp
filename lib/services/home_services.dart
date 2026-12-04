@@ -153,13 +153,15 @@ class HomeServices {
     final type = category['type'] as String;
     final label = category['label'] as String;
 
-    if (latitude == null || longitude == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Location edukka mudiyala. GPS on pannunga / location permission kudunga.')),
-      );
-      return;
-    }
+if (latitude == null || longitude == null) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(
+      content: Text(
+          'Could not get your location. Please turn on GPS and grant location permission.'),
+    ),
+  );
+  return;
+}
 
     showModalBottomSheet(
       context: context,

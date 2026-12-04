@@ -98,7 +98,7 @@ class HomeTabState extends State<HomeTab> {
   // re-ordered, so after every refresh we re-find the home by this id.
   String? _selectedHomeId;
 
-  // MainShell sollura "intha home ah select pannu" request (new home create aana apram).
+  // Request from MainShell to select this home (after a new home is created).
   String? _pendingSelectHomeId;
 
   // Last values sent to MainShell (avoid redundant notifications).
@@ -149,7 +149,7 @@ class HomeTabState extends State<HomeTab> {
   String get _countsKey =>
       'serviceCounts:${_hasRegisteredHome ? (_currentHomeId ?? _currentPincode) : 'gps'}';
 
-  // Last known counts (offline-ku).
+  // Last known counts (for offline use).
   void _loadCachedCounts() {
     try {
       final raw = _sessionBox.get(_countsKey);
@@ -164,13 +164,24 @@ class HomeTabState extends State<HomeTab> {
     }
   }
 
-  // Register aagaadha user-ku current location use pannum
+  // Users who haven't registered a home use their current location.
   double? _lat;
   double? _lng;
 
   bool get _useGps => !_hasRegisteredHome && _lat != null && _lng != null;
 
+  // True while a GPS lookup is running (avoids duplicate permission prompts).
+  bool _gpsInFlight = false;
+
   Future<void> _loadGps() async {
+    if (_gpsInFlight) {
+      // Another lookup is running -> wait for it instead of starting a new one.
+      while (_gpsInFlight) {
+        await Future.delayed(const Duration(milliseconds: 100));
+      }
+      return;
+    }
+    _gpsInFlight = true;
     try {
       if (!await Geolocator.isLocationServiceEnabled()) return;
       var perm = await Geolocator.checkPermission();
@@ -181,19 +192,39 @@ class HomeTabState extends State<HomeTab> {
           perm == LocationPermission.deniedForever) {
         return;
       }
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-      );
-      if (!mounted) return;
+
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.medium,
+          timeLimit: const Duration(seconds: 8),
+        );
+      } catch (_) {
+        // Timeout / error -> fall back to the last known position.
+        pos = await Geolocator.getLastKnownPosition();
+      }
+      if (pos == null || !mounted) return;
+
+      final newLat = pos.latitude;
+      final newLng = pos.longitude;
       setState(() {
-        _lat = pos.latitude;
-        _lng = pos.longitude;
+        _lat = newLat;
+        _lng = newLng;
       });
       _prefetchServiceCounts();
       _prefetchAllApplianceProviders();
     } catch (e) {
       debugPrint('❌ Home GPS error: $e');
+    } finally {
+      _gpsInFlight = false;
     }
+  }
+
+  // Makes sure coordinates are available; tries GPS on demand.
+  Future<bool> _ensureLocation() async {
+    if (_searchLat != null && _searchLng != null) return true;
+    await _loadGps();
+    return _searchLat != null && _searchLng != null;
   }
 
   // ── Banner carousel ──
@@ -263,20 +294,20 @@ class HomeTabState extends State<HomeTab> {
   }
 
   // Pull-to-refresh handler.
-Future<void> _silentRefresh() async {
-  if (_refreshing) return;
-  if (mounted) setState(() => _refreshing = true);
-  try {
-    if (_currentHomeId != null) {
-      await _fetchAppliances(homeId: _currentHomeId);
-    } else {
-      await _fetchAppliances();
+  Future<void> _silentRefresh() async {
+    if (_refreshing) return;
+    if (mounted) setState(() => _refreshing = true);
+    try {
+      if (_currentHomeId != null) {
+        await _fetchAppliances(homeId: _currentHomeId);
+      } else {
+        await _fetchAppliances();
+      }
+      await _fetchLatestTickets();
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
     }
-    await _fetchLatestTickets();
-  } finally {
-    if (mounted) setState(() => _refreshing = false);
   }
-}
 
   void _snack(String message) {
     if (!mounted) return;
@@ -288,38 +319,38 @@ Future<void> _silentRefresh() async {
   // ---------------------------------------------------------------------
   List<Map<String, dynamic>> _latestTickets = [];
 
-Future<void> _fetchLatestTickets() async {
-  final homeId = _currentHomeId;
-  if (homeId == null || homeId.isEmpty) {
-    if (mounted && _latestTickets.isNotEmpty) {
-      setState(() => _latestTickets = []);
+  Future<void> _fetchLatestTickets() async {
+    final homeId = _currentHomeId;
+    if (homeId == null || homeId.isEmpty) {
+      if (mounted && _latestTickets.isNotEmpty) {
+        setState(() => _latestTickets = []);
+      }
+      return;
     }
-    return;
+    try {
+      final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
+      final response = await ApiClient.get(
+          ApiConfig.customerBillingUrl(plainMobile, homeId: homeId));
+      if (response.statusCode != 200) return;
+      final data = jsonDecode(response.body);
+      if (data['success'] != true) return;
+
+      final raw = data['data'];
+      final List rawList = raw is List ? raw : (raw == null ? [] : [raw]);
+      final tickets =
+          rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+      DateTime when(Map<String, dynamic> t) =>
+          DateTime.tryParse((t['createdAt'] ?? t['updatedAt'])?.toString() ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0);
+      tickets.sort((a, b) => when(b).compareTo(when(a))); // newest first
+
+      if (!mounted || homeId != _currentHomeId) return; // ignore stale response
+      setState(() => _latestTickets = tickets.take(2).toList());
+    } catch (e) {
+      debugPrint('❌ Latest tickets error: $e');
+    }
   }
-  try {
-    final plainMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
-    final response = await ApiClient.get(
-        ApiConfig.customerBillingUrl(plainMobile, homeId: homeId));
-    if (response.statusCode != 200) return;
-    final data = jsonDecode(response.body);
-    if (data['success'] != true) return;
-
-    final raw = data['data'];
-    final List rawList = raw is List ? raw : (raw == null ? [] : [raw]);
-    final tickets =
-        rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-
-    DateTime when(Map<String, dynamic> t) =>
-        DateTime.tryParse((t['createdAt'] ?? t['updatedAt'])?.toString() ?? '') ??
-        DateTime.fromMillisecondsSinceEpoch(0);
-    tickets.sort((a, b) => when(b).compareTo(when(a))); // newest first
-
-    if (!mounted || homeId != _currentHomeId) return; // stale response ignore
-    setState(() => _latestTickets = tickets.take(2).toList());
-  } catch (e) {
-    debugPrint('❌ Latest tickets error: $e');
-  }
-}
 
   String _tStatus(Map<String, dynamic> t) =>
       (t['status'] ?? t['billing']?['status'])?.toString().trim().toLowerCase() ?? 'unknown';
@@ -581,7 +612,7 @@ Future<void> _fetchLatestTickets() async {
     if (_prefetching) return;
     if (_homes.isEmpty) return; // wait until homes are loaded
 
-    // Location: pincode irundha pincode, illa na GPS.
+    // Location: use the pincode if available, otherwise GPS.
     final pin = _currentPincode;
     final usePin = pin.isNotEmpty;
     final lat = _searchLat;
@@ -902,7 +933,7 @@ Future<void> _fetchLatestTickets() async {
       return;
     }
 
-    // Pudhusa create aana home ah select pannanum na, adhu list la vandha udane pick pannu.
+    // If a newly created home should be selected, pick it as soon as it appears in the list.
     if (_pendingSelectHomeId != null) {
       final p = _homes.indexWhere((h) => h['id']?.toString() == _pendingSelectHomeId);
       if (p != -1) {
@@ -967,7 +998,7 @@ Future<void> _fetchLatestTickets() async {
   double? get _currentHomeLng =>
       double.tryParse(_currentHome?['longitude']?.toString() ?? '');
 
-  // Registered home -> home oda saved lat/lng (illana GPS). Register aagala -> GPS.
+  // Registered home -> the home's saved lat/lng (falls back to GPS). Not registered -> GPS.
   double? get _searchLat =>
       _hasRegisteredHome ? (_currentHomeLat ?? _lat) : _lat;
   double? get _searchLng =>
@@ -1223,6 +1254,13 @@ Future<void> _fetchLatestTickets() async {
       _snack(AppStrings.couldNotCreateHome);
       return;
     }
+    if (!mounted) return;
+
+    // Tell MainShell the new name too (otherwise it keeps showing Guest).
+    if (newName.isNotEmpty) {
+      setState(() => _nameOverride = newName);
+      widget.onNameChanged?.call(newName);
+    }
 
     while (_fetchInFlight) {
       await Future.delayed(const Duration(milliseconds: 100));
@@ -1237,10 +1275,10 @@ Future<void> _fetchLatestTickets() async {
     });
     await SessionManager.updateHomeId(newHomeId);
     _notifySelectedHome();
-_fetchLatestTickets(); // add
-_prefetchServiceCounts();
-_prefetchAllApplianceProviders();
-_snack(AppStrings.homeAdded);
+    _fetchLatestTickets();
+    _prefetchServiceCounts();
+    _prefetchAllApplianceProviders();
+    _snack(AppStrings.homeAdded);
   }
 
   // ── Edit the currently selected home (name / address / pincode) ──
@@ -1685,7 +1723,7 @@ _snack(AppStrings.homeAdded);
 
     return Container(
       width: double.infinity,
-      color: AppColors.lightBg, // page background maari plain
+      color: AppColors.lightBg, // plain, same as the page background
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1736,7 +1774,7 @@ _snack(AppStrings.homeAdded);
                                                   .copyWith(color: AppColors.lightTextDark)),
                                         ),
                                         Icon(Icons.keyboard_arrow_down_rounded,
-    size: 22, color: AppColors.lightPrimary),
+                                            size: 22, color: AppColors.lightPrimary),
                                       ],
                                     ),
                                     Text(shortAddress,
@@ -1774,7 +1812,7 @@ _snack(AppStrings.homeAdded);
                               ),
                             ),
                             child: Text(
-                              hasName ? _displayName[0].toUpperCase() : 'P',
+                              hasName ? _displayName[0].toUpperCase() : 'G',
                               style: TextStyle(
                                 color: AppColors.lightPrimary,
                                 fontWeight: FontWeight.w600,
@@ -2274,7 +2312,13 @@ _snack(AppStrings.homeAdded);
   }
 
   // Tap on an appliance -> directly show nearby service providers.
-  void _openApplianceService(String name) {
+  Future<void> _openApplianceService(String name) async {
+    if (!await _ensureLocation()) {
+      _snack('Could not get your location. Please turn on GPS and grant location permission.');
+      return;
+    }
+    if (!mounted) return;
+
     final entry = DeviceEntry(
       homeId: _currentHomeId,
       homeAddress: _currentAddress,
@@ -2320,13 +2364,21 @@ _snack(AppStrings.homeAdded);
                   final count = _serviceCounts[cat['type'] as String];
                   return LightCard(
                     width: cardWidth,
-                    onTap: () => HomeServices.openSheet(
-                      context,
-                      cat,
-                      _currentPincode,
-                      latitude: _searchLat,
-                      longitude: _searchLng,
-                    ),
+                    onTap: () async {
+                      if (!await _ensureLocation()) {
+                        _snack(
+                            'Could not get your location. Please turn on GPS and grant location permission.');
+                        return;
+                      }
+                      if (!mounted) return;
+                      HomeServices.openSheet(
+                        context,
+                        cat,
+                        _currentPincode,
+                        latitude: _searchLat,
+                        longitude: _searchLng,
+                      );
+                    },
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -2634,7 +2686,7 @@ class _NoStretchScrollBehavior extends MaterialScrollBehavior {
 // ── House + gear icon (Set Up Your Home) ──
 class HouseGearIcon extends StatelessWidget {
   final Color color;
-  final Color bg; // gear kitta irukkura gap ku button background color
+  final Color bg; // button background color, used for the gap around the gear
   final double size;
   const HouseGearIcon({super.key, required this.color, required this.bg, this.size = 32});
 

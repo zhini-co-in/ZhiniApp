@@ -1,8 +1,7 @@
 // lib/service_ticket_card.dart
 //
 // Incoming appliance-repair "ticket" cards for the Service Provider
-// Dashboard. Shown when the provider toggles Availability ON.
-// Tickets are fetched live from the backend (wekan-services).
+// Dashboard. Tickets are fetched live from the backend (wekan-services).
 
 import 'package:flutter/material.dart';
 import 'theme/app_theme.dart';
@@ -20,7 +19,7 @@ class ServiceTicket {
   final String id;
   final String? mongoId;
   final String customerName;
-  final String customerPhone;   // 👈 ADD
+  final String customerPhone;
   final String appliance;
   final String issue;
   final String address;
@@ -28,13 +27,13 @@ class ServiceTicket {
   final TicketUrgency urgency;
   final DateTime postedAt;
   final String status;
-  final String source;          // 👈 ADD — "manual" or "app" etc.
+  final String source; // "manual" or "app"
 
   ServiceTicket({
     required this.id,
     this.mongoId,
     required this.customerName,
-    required this.customerPhone,   // 👈 ADD
+    required this.customerPhone,
     required this.appliance,
     required this.issue,
     required this.address,
@@ -42,7 +41,7 @@ class ServiceTicket {
     required this.urgency,
     required this.postedAt,
     this.status = 'NEW',
-    this.source = 'app',           // 👈 ADD, default 'app'
+    this.source = 'app',
   });
 
   ServiceTicket copyWith({String? status}) {
@@ -50,7 +49,7 @@ class ServiceTicket {
       id: id,
       mongoId: mongoId,
       customerName: customerName,
-      customerPhone: customerPhone,   // 👈 ADD
+      customerPhone: customerPhone,
       appliance: appliance,
       issue: issue,
       address: address,
@@ -58,7 +57,7 @@ class ServiceTicket {
       urgency: urgency,
       postedAt: postedAt,
       status: status ?? this.status,
-      source: source,                 // 👈 ADD
+      source: source,
     );
   }
 }
@@ -89,15 +88,7 @@ class _IncomingTicketsSectionState extends State<IncomingTicketsSection> {
   @override
   void initState() {
     super.initState();
-    if (widget.isAvailable) _loadTickets();
-  }
-
-  @override
-  void didUpdateWidget(covariant IncomingTicketsSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!oldWidget.isAvailable && widget.isAvailable) {
-      _loadTickets();
-    }
+    _loadTickets();
   }
 
   Future<void> _loadTickets() async {
@@ -106,7 +97,8 @@ class _IncomingTicketsSectionState extends State<IncomingTicketsSection> {
       _error = null;
     });
     try {
-      final tickets = await TicketService.fetchProviderTickets(widget.providerMobile);
+      final tickets =
+          await TicketService.fetchProviderTickets(widget.providerMobile);
       if (!mounted) return;
       setState(() {
         _newTickets = tickets.where((t) => t.status == 'NEW').toList();
@@ -131,7 +123,8 @@ class _IncomingTicketsSectionState extends State<IncomingTicketsSection> {
     }
   }
 
-Future<void> _respond(ServiceTicket ticket, bool accepted) async {
+  Future<void> _respond(ServiceTicket ticket, bool accepted) async {
+    // Optimistic update — card moves immediately.
     setState(() {
       _newTickets.removeWhere((t) => t.id == ticket.id);
       if (accepted) {
@@ -153,22 +146,37 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
     );
 
     try {
-  await TicketService.respondToTicket(ticketId: ticket.id, accepted: accepted);
-  print("🎫 respondToTicket call finished for ${ticket.id}, accepted=$accepted");
+      await TicketService.respondToTicket(
+          ticketId: ticket.id, accepted: accepted);
+      debugPrint(
+          '🎫 respondToTicket finished for ${ticket.id}, accepted=$accepted');
 
-  if (accepted) {
-    final isManual = await ManualTicketStore.isManual(ticket.id);
-    if (isManual) {
-      await shareViaWhatsApp(
-        phone: ticket.customerPhone,
-        message: "Hi ${ticket.customerName}, your ${ticket.appliance} service request "
-            "(Ticket ${ticket.id}) has been accepted ✅. We'll be in touch soon!",
+      if (accepted) {
+        final isManual = await ManualTicketStore.isManual(ticket.id);
+        if (isManual) {
+          await shareViaWhatsApp(
+            phone: ticket.customerPhone,
+            message:
+                'Hi ${ticket.customerName}, your ${ticket.appliance} service request '
+                '(Ticket ${ticket.id}) has been accepted ✅. We\'ll be in touch soon!',
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ respondToTicket failed: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppColors.cardBgAlt,
+          content: Text(
+            'Couldn\'t update the ticket. Please try again.',
+            style: TextStyle(color: AppColors.textPrimary),
+          ),
+          duration: const Duration(seconds: 3),
+        ),
       );
+      _loadTickets(); // sync back with backend state
     }
-  }
-} catch (e) {
-  debugPrint('⚠️ respondToTicket failed: $e');
-}
   }
 
   Future<void> _startJob(ServiceTicket ticket) async {
@@ -184,7 +192,7 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
     if (!mounted) return;
 
     if (result == 'COMPLETED') {
-      // Job is done — drop it from "In progress" here. It'll now show
+      // Job is done — drop it from "In progress" here. It now shows
       // up under the Jobs tab's Completed filter (fetched from backend).
       setState(() {
         _acceptedTickets.removeWhere((t) => t.id == ticket.id);
@@ -209,8 +217,6 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isAvailable) return const SizedBox.shrink();
-
     if (_loading) {
       return Container(
         width: double.infinity,
@@ -221,7 +227,8 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
           border: Border.all(color: AppColors.borderSubtle),
         ),
         child: Center(
-          child: CircularProgressIndicator(color: AppColors.primary, strokeWidth: 2),
+          child: CircularProgressIndicator(
+              color: AppColors.primary, strokeWidth: 2),
         ),
       );
     }
@@ -237,14 +244,16 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
         ),
         child: Column(
           children: [
-            Icon(Icons.error_outline_rounded, color: AppColors.danger, size: 28),
+            Icon(Icons.error_outline_rounded,
+                color: AppColors.danger, size: 28),
             const SizedBox(height: 8),
             Text('Couldn\'t load requests',
                 style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
             const SizedBox(height: 4),
             Text(_error!,
                 textAlign: TextAlign.center,
-                style: TextStyle(color: AppColors.textDisabled, fontSize: 10.5)),
+                style:
+                    TextStyle(color: AppColors.textDisabled, fontSize: 10.5)),
             const SizedBox(height: 10),
             TextButton(
               onPressed: _loadTickets,
@@ -255,32 +264,35 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
       );
     }
 
-    if (_newTickets.isEmpty && _acceptedTickets.isEmpty) {
-      return _emptyState();
-    }
+// Toggle OFF  -> New requests mattum
+// Toggle ON   -> New requests + In progress
+final showAccepted = widget.isAvailable && _acceptedTickets.isNotEmpty;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (_newTickets.isNotEmpty) ...[
-          _ticketList(_newTickets, isInProgress: false),
-        ],
-        if (_acceptedTickets.isNotEmpty) ...[
-          const SizedBox(height: 20),
-          Text('In progress',
-              style: TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 12),
-          _ticketList(_acceptedTickets, isInProgress: true),
-        ],
-        if (_newTickets.isEmpty && _acceptedTickets.isNotEmpty) ...[
-          const SizedBox(height: 4),
-        ],
-        if (_newTickets.isEmpty) ...[
-          const SizedBox(height: 12),
-          _emptyState(),
-        ],
-      ],
-    );
+if (_newTickets.isEmpty && !showAccepted) {
+  return _emptyState();
+}
+
+return Column(
+  crossAxisAlignment: CrossAxisAlignment.start,
+  children: [
+    if (_newTickets.isNotEmpty)
+      _ticketList(_newTickets, isInProgress: false),
+    if (showAccepted) ...[
+      const SizedBox(height: 20),
+      Text('In progress',
+          style: TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 15,
+              fontWeight: FontWeight.w700)),
+      const SizedBox(height: 12),
+      _ticketList(_acceptedTickets, isInProgress: true),
+    ],
+    if (_newTickets.isEmpty) ...[
+      const SizedBox(height: 12),
+      _emptyState(),
+    ],
+  ],
+);
   }
 
   Widget _ticketList(List<ServiceTicket> list, {required bool isInProgress}) {
@@ -299,7 +311,8 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
             duration: const Duration(milliseconds: 300),
             builder: (context, value, child) => Opacity(
               opacity: value,
-              child: Transform.translate(offset: Offset(0, (1 - value) * 12), child: child),
+              child: Transform.translate(
+                  offset: Offset(0, (1 - value) * 12), child: child),
             ),
             child: TicketCard(
               ticket: ticket,
@@ -325,7 +338,8 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
       ),
       child: Column(
         children: [
-          Icon(Icons.inbox_rounded, color: AppColors.textPrimary.withValues(alpha: 0.2), size: 34),
+          Icon(Icons.inbox_rounded,
+              color: AppColors.textPrimary.withValues(alpha: 0.2), size: 34),
           const SizedBox(height: 10),
           Text('No requests right now',
               style: TextStyle(color: AppColors.textMuted, fontSize: 13)),
@@ -339,7 +353,7 @@ Future<void> _respond(ServiceTicket ticket, bool accepted) async {
 }
 
 // ---------------------------------------------------------------------
-// TICKET CARD — the unique design (unchanged visually)
+// TICKET CARD
 // ---------------------------------------------------------------------
 class TicketCard extends StatelessWidget {
   final ServiceTicket ticket;
@@ -428,7 +442,10 @@ class TicketCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppColors.borderSubtle),
         boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.25), blurRadius: 10, offset: const Offset(0, 4)),
+          BoxShadow(
+              color: Colors.black.withValues(alpha: 0.25),
+              blurRadius: 10,
+              offset: const Offset(0, 4)),
         ],
       ),
       clipBehavior: Clip.antiAlias,
@@ -461,10 +478,14 @@ class TicketCard extends StatelessWidget {
                             children: [
                               Text(ticket.appliance,
                                   style: TextStyle(
-                                      color: AppColors.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w700)),
+                                      color: AppColors.textPrimary,
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w700)),
                               const SizedBox(height: 2),
                               Text(ticket.customerName,
-                                  style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                                  style: TextStyle(
+                                      color: AppColors.textMuted,
+                                      fontSize: 12)),
                             ],
                           ),
                         ),
@@ -472,49 +493,64 @@ class TicketCard extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
                               decoration: BoxDecoration(
                                 color: urgencyColor.withValues(alpha: 0.12),
                                 borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: urgencyColor.withValues(alpha: 0.5)),
+                                border: Border.all(
+                                    color: urgencyColor.withValues(alpha: 0.5)),
                               ),
                               child: Text(urgencyLabel,
                                   style: TextStyle(
-                                      color: urgencyColor, fontSize: 10, fontWeight: FontWeight.w700)),
+                                      color: urgencyColor,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700)),
                             ),
                             const SizedBox(height: 6),
-                            Text(_timeAgo, style: TextStyle(color: AppColors.textDisabled, fontSize: 10)),
+                            Text(_timeAgo,
+                                style: TextStyle(
+                                    color: AppColors.textDisabled,
+                                    fontSize: 10)),
                           ],
                         ),
                       ],
                     ),
                     const SizedBox(height: 12),
                     Text(ticket.issue,
-                        style: TextStyle(color: AppColors.textSecondary, fontSize: 12.5, height: 1.35)),
+                        style: TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 12.5,
+                            height: 1.35)),
                     const SizedBox(height: 10),
                     Row(
                       children: [
-                        Icon(Icons.location_on_rounded, color: AppColors.textFaint, size: 14),
+                        Icon(Icons.location_on_rounded,
+                            color: AppColors.textFaint, size: 14),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
                             ticket.address,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+                            style: TextStyle(
+                                color: AppColors.textFaint, fontSize: 11.5),
                           ),
                         ),
                         const SizedBox(width: 6),
                         if (ticket.distanceKm > 0)
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
                             decoration: BoxDecoration(
-                              color: AppColors.textPrimary.withValues(alpha: 0.06),
+                              color:
+                                  AppColors.textPrimary.withValues(alpha: 0.06),
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Text(
                               '${ticket.distanceKm.toStringAsFixed(1)} km',
-                              style: TextStyle(color: AppColors.textMuted, fontSize: 10.5),
+                              style: TextStyle(
+                                  color: AppColors.textMuted, fontSize: 10.5),
                             ),
                           ),
                       ],
@@ -524,16 +560,20 @@ class TicketCard extends StatelessWidget {
                       Row(
                         children: [
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
                               color: _statusColor.withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(20),
-                              border: Border.all(color: _statusColor.withValues(alpha: 0.5)),
+                              border: Border.all(
+                                  color: _statusColor.withValues(alpha: 0.5)),
                             ),
                             child: Text(
                               _statusLabel,
                               style: TextStyle(
-                                  color: _statusColor, fontSize: 10, fontWeight: FontWeight.w700),
+                                  color: _statusColor,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700),
                             ),
                           ),
                         ],
@@ -546,14 +586,18 @@ class TicketCard extends StatelessWidget {
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppColors.primary,
                             padding: const EdgeInsets.symmetric(vertical: 10),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10)),
                             elevation: 0,
                           ),
-                          icon: Icon(Icons.play_arrow_rounded, size: 18, color: AppColors.textPrimary),
+                          icon: Icon(Icons.play_arrow_rounded,
+                              size: 18, color: AppColors.textPrimary),
                           label: Text(
                             ticket.status == 'ACCEPTED' ? 'Start' : 'Open job',
                             style: TextStyle(
-                                color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
+                                color: AppColors.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),
@@ -561,9 +605,16 @@ class TicketCard extends StatelessWidget {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
-                          _CircleActionButton(icon: Icons.close_rounded, color: AppColors.danger, onTap: onReject),
+                          _CircleActionButton(
+                              icon: Icons.close_rounded,
+                              color: AppColors.danger,
+                              onTap: onReject),
                           const SizedBox(width: 12),
-                          _CircleActionButton(icon: Icons.check_rounded, color: AppColors.primary, onTap: onAccept, filled: true),
+                          _CircleActionButton(
+                              icon: Icons.check_rounded,
+                              color: AppColors.primary,
+                              onTap: onAccept,
+                              filled: true),
                         ],
                       ),
                     ],
@@ -598,13 +649,15 @@ class _CircleActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: filled ? color : color.withValues(alpha: 0.12),
-      shape: CircleBorder(side: BorderSide(color: color.withValues(alpha: filled ? 0 : 0.5))),
+      shape: CircleBorder(
+          side: BorderSide(color: color.withValues(alpha: filled ? 0 : 0.5))),
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(10),
-          child: Icon(icon, size: 20, color: filled ? AppColors.textPrimary : color),
+          child: Icon(icon,
+              size: 20, color: filled ? AppColors.textPrimary : color),
         ),
       ),
     );
