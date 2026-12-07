@@ -33,6 +33,19 @@ class DynColor extends Color {
   double get b => _c.b;
   @override
   ColorSpace get colorSpace => _c.colorSpace;
+
+  // Theme maarina "different color" nu Flutter-ku theriyanum, appo dhaan
+  // BoxDecoration / TextStyle compare la maatram therinju repaint aagum.
+  @override
+  bool operator ==(Object other) =>
+      other is Color &&
+      other.a == a &&
+      other.r == r &&
+      other.g == g &&
+      other.b == b;
+
+  @override
+  int get hashCode => Object.hash(a, r, g, b);
 }
 
 class AppColors {
@@ -243,16 +256,16 @@ class AppDecor {
 
   /// Full-width blue filled button (dialog "Continue", "Create room"...).
   static ButtonStyle get primaryButton => ElevatedButton.styleFrom(
-      backgroundColor: AppColors.primary,
-      padding: const EdgeInsets.symmetric(vertical: 13),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-    );
+        backgroundColor: AppColors.primary,
+        padding: const EdgeInsets.symmetric(vertical: 13),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      );
 
-static ButtonStyle get primaryOutlinedButton => OutlinedButton.styleFrom(
-      side: const BorderSide(color: AppColors.primary),
-      padding: const EdgeInsets.symmetric(vertical: 13),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-    );
+  static ButtonStyle get primaryOutlinedButton => OutlinedButton.styleFrom(
+        side: const BorderSide(color: AppColors.primary),
+        padding: const EdgeInsets.symmetric(vertical: 13),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      );
 
   // ───────────── LIGHT ─────────────
 

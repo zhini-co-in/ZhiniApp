@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'constants/app_strings.dart';
-import 'package:hive_ce/hive_ce.dart';
+import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'address_screen.dart';
@@ -109,7 +109,11 @@ class HomeTabState extends State<HomeTab> {
 
   // Name entered while registering (replaces "Guest" until app restarts).
   String? _nameOverride;
-  String get _displayName => _nameOverride ?? widget.name;
+String get _displayName {
+  final parent = widget.name.trim();
+  if (parent.isNotEmpty && parent.toLowerCase() != 'guest') return parent;
+  return _nameOverride ?? widget.name;
+}
 
   // Hidden placeholder room used by AddressScreen to force home creation at
   // signup time. Never shown anywhere in the UI.
@@ -248,17 +252,38 @@ class HomeTabState extends State<HomeTab> {
     });
   }
 
+@override
+void dispose() {
+  _homeBox.listenable().removeListener(_boxListener);
+  _bannerTimer?.cancel();
+  _bannerController.dispose();
+  applianceAddRequest.removeListener(_onApplianceAddRequest);
+  super.dispose();
+}
   @override
-  void dispose() {
-    _bannerTimer?.cancel();
-    _bannerController.dispose();
-    applianceAddRequest.removeListener(_onApplianceAddRequest);
-    super.dispose();
+void didUpdateWidget(covariant HomeTab oldWidget) {
+  super.didUpdateWidget(oldWidget);
+  if (oldWidget.name != widget.name) {
+    _nameOverride = null;
   }
+}
+  bool _boxWriting = false;
+  late final VoidCallback _boxListener;
 
   @override
   void initState() {
     super.initState();
+    _boxListener = () {
+      if (!mounted || _boxWriting) return;
+      final keepId = _selectedHomeId;
+      setState(() {
+        _homes = _homeBox.values.map((h) => h.toMap()).toList();
+        _restoreSelection();
+        if (keepId != null) _selectedHomeId = keepId;
+      });
+    };
+    _homeBox.listenable().addListener(_boxListener);
+
     ApplianceServicesLoader.load().then((_) {
       if (mounted) _prefetchAllApplianceProviders();
     });
@@ -793,18 +818,28 @@ class HomeTabState extends State<HomeTab> {
               }
               _restoreSelection();
             });
-            await _homeBox.clear();
-            for (final h in _homes) {
-              await _homeBox.add(HomeModel.fromMap(h));
+                        _boxWriting = true;
+            try {
+              await _homeBox.clear();
+              for (final h in _homes) {
+                await _homeBox.add(HomeModel.fromMap(h));
+              }
+            } finally {
+              _boxWriting = false;
             }
             return;
           }
 
           // ---------- Full refresh ----------
           final ordered = _stableOrderHomes(_homes, dedupedHomes);
-          await _homeBox.clear();
-          for (final h in ordered) {
-            await _homeBox.add(HomeModel.fromMap(h));
+          _boxWriting = true;
+          try {
+            await _homeBox.clear();
+            for (final h in ordered) {
+              await _homeBox.add(HomeModel.fromMap(h));
+            }
+          } finally {
+            _boxWriting = false;
           }
 
           if (mounted) {
@@ -1973,9 +2008,12 @@ double? pinLng = double.tryParse(home['longitude']?.toString() ?? '');
 
   // Theme-aware brand logo (replaces the "ZHINI" text)
   // Same logo as the login screen
-  Widget _buildBrandLogo() {
-    return const ZhiniLogo(size: 40);
-  }
+Widget _buildBrandLogo() {
+  return ZhiniLogo(
+    key: ValueKey('logo_${ThemeController.isDark}'),
+    size: 40,
+  );
+}
 
   // ── ACTIVE HOME card: home name, members avatars, devices, Switch dropdown ──
   Widget _buildActiveHomeCard() {

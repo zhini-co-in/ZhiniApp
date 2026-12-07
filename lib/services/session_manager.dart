@@ -39,6 +39,9 @@ class SessionManager {
   static Future<void> updateHomeId(String homeId) async {
     await _box.put(_keyHomeId, homeId);
   }
+  static Future<void> updateName(String name) async {
+  await _box.put(_keyName, name);
+}
 
   static Future<Map<String, String>?> getSession() async {
     final mobile = _box.get(_keyMobile) as String?;

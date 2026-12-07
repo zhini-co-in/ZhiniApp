@@ -71,7 +71,7 @@ class ServiceTabState extends State<ServiceTab> {
   }
 
   // Guest (not registered) -> light palette
-  bool get _light => !_registered;
+ bool get _light => false;
 
   double? get _searchLat =>
       _registered ? (_myHome()?.latitude ?? _gpsLat) : _gpsLat;
@@ -971,13 +971,7 @@ class ServiceTabState extends State<ServiceTab> {
               child: _buildHeader(),
             ),
             const SizedBox(height: 12),
-Opacity(
-  opacity: _registered ? 1 : 0.4,
-  child: IgnorePointer(
-    ignoring: !_registered,
-    child: _filterChipsRow(),
-  ),
-),
+_filterChipsRow(),
 const SizedBox(height: 4),
             Expanded(
               child: RefreshIndicator(
@@ -1014,24 +1008,21 @@ const SizedBox(height: 4),
                             const SizedBox(height: 40),
                           ] else if (_filteredTickets.isEmpty) ...[
   const SizedBox(height: 30),
-  Opacity(
-    opacity: _registered ? 1 : 0.4,
-    child: Column(
-      children: [
-        Icon(Icons.receipt_long_rounded,
-            color: light ? AppColors.lightTextMuted : AppColors.textFaint,
-            size: 36),
-        const SizedBox(height: 12),
-        Text(
-          _tickets.isEmpty
-              ? AppStrings.noTicketsYet
-              : AppStrings.noTicketsMatchFilter,
-          textAlign: TextAlign.center,
-          style: light ? AppText.lightCaption : AppText.faintCaption,
-        ),
-      ],
+Column(
+  children: [
+    Icon(Icons.receipt_long_rounded,
+        color: light ? AppColors.lightTextMuted : AppColors.textFaint,
+        size: 36),
+    const SizedBox(height: 12),
+    Text(
+      _tickets.isEmpty
+          ? AppStrings.noTicketsYet
+          : AppStrings.noTicketsMatchFilter,
+      textAlign: TextAlign.center,
+      style: light ? AppText.lightCaption : AppText.faintCaption,
     ),
-  ),
+  ],
+),
   const SizedBox(height: 30),
 ] else ...[
                             ..._filteredTickets.map((t) => Padding(

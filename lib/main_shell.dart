@@ -169,17 +169,19 @@ class _MainShellState extends State<MainShell> {
       onOpenServices: () => _switchTab(_Slot.service),
     );
 
-    final tabAddress = _selectedAddress.isNotEmpty ? _selectedAddress : widget.address;
-    final tabPincode = _selectedPincode.isNotEmpty ? _selectedPincode : widget.pincode;
+    final tabAddress =
+        _selectedAddress.isNotEmpty ? _selectedAddress : widget.address;
+    final tabPincode =
+        _selectedPincode.isNotEmpty ? _selectedPincode : widget.pincode;
 
     final devicesTab = DevicesTab(
-  mobileNumber: widget.mobileNumber,
-  address: tabAddress,
-  pincode: tabPincode,
-  name: _name,
-  homeId: _selectedHomeId, // NEW
-  onScanTap: _goToScan,
-);
+      mobileNumber: widget.mobileNumber,
+      address: tabAddress,
+      pincode: tabPincode,
+      name: _name,
+      homeId: _selectedHomeId,
+      onScanTap: _goToScan,
+    );
 
     final serviceTab = ServiceTab(
       key: _serviceTabKey,
@@ -224,6 +226,8 @@ class _MainShellState extends State<MainShell> {
     return Scaffold(
       backgroundColor: AppColors.scaffoldBg,
       body: IndexedStack(
+        // Theme maarina ella tab-um fresh-ah rebuild aagum.
+        key: ValueKey('tabs_${ThemeController.isDark}'),
         index: _currentIndex,
         children: [
           homeTab,
@@ -233,13 +237,15 @@ class _MainShellState extends State<MainShell> {
           profileTab,
         ],
       ),
-      bottomNavigationBar: _buildBottomNavBar(),
+      bottomNavigationBar: KeyedSubtree(
+        key: ValueKey('nav_${ThemeController.isDark}'),
+        child: _buildBottomNavBar(),
+      ),
     );
   }
 
   // ─────────────────────────────────────────────────────────────
   // BOTTOM NAV — outline icons, 24px icon, 12px label, 64px bar
-  // (+ system safe-area only; no extra empty space)
   // ─────────────────────────────────────────────────────────────
   Widget _buildBottomNavBar() {
     return Container(
@@ -268,9 +274,18 @@ class _MainShellState extends State<MainShell> {
               children: [
                 _navItem(icon: Icons.home_outlined, label: 'Home', slot: _Slot.home),
                 if (_hasHome)
-                  _navItem(icon: Icons.devices_other_outlined, label: 'Devices', slot: _Slot.devices),
-                _navItem(icon: Icons.work_outline_rounded, label: 'Services', slot: _Slot.service), // briefcase (guest ku kooda)// briefcase (guest ku kooda)
-                _navItem(icon: Icons.person_outline_rounded, label: 'Profile', slot: _Slot.profile),
+                  _navItem(
+                      icon: Icons.devices_other_outlined,
+                      label: 'Devices',
+                      slot: _Slot.devices),
+                _navItem(
+                    icon: Icons.work_outline_rounded,
+                    label: 'Services',
+                    slot: _Slot.service),
+                _navItem(
+                    icon: Icons.person_outline_rounded,
+                    label: 'Profile',
+                    slot: _Slot.profile),
               ],
             ),
           ),

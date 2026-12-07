@@ -219,6 +219,7 @@ class _ProfileTabState extends State<ProfileTab> {
                       if (homeId == null) {
                         setState(() => _displayName = value);
                         widget.onNameChanged?.call(value);
+                        await SessionManager.updateName(value);
                         if (dialogContext.mounted) Navigator.pop(dialogContext);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -236,11 +237,14 @@ class _ProfileTabState extends State<ProfileTab> {
                       if (dialogContext.mounted) Navigator.pop(dialogContext);
                       if (!mounted) return;
 
-                                            if (result['success'] == true) {
-                        setState(() => _displayName = value);
-                        widget.onNameChanged?.call(value);
-                        await _refreshHomes(homeId: homeId); // Hive members name sync
-                      }
+                                           if (result['success'] == true) {
+  setState(() => _displayName = value);
+  widget.onNameChanged?.call(value);
+
+  await SessionManager.updateName(value);
+
+  await _refreshHomes(homeId: homeId); // Hive members name sync
+}
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                             content: Text(result['success'] == true
@@ -850,10 +854,11 @@ Future<void> _refreshHomes({String? homeId}) async {
           }
         }
         if (existingKey != null) {
-          await _homeBox.put(existingKey, updated); // order unchanged
-        } else {
-          await _homeBox.add(updated);
-        }
+  await _homeBox.put(existingKey, updated); // order unchanged
+} else {
+  debugPrint('⚠️ homeId $homeId Hive-la illa, full refresh');
+  await _refreshHomes(); // add pannama full refresh
+}
         return;
       }
 
