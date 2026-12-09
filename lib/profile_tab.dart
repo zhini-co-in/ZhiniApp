@@ -40,6 +40,7 @@ import 'theme/text_scale_controller.dart';
 import 'warranty_vault_screen.dart';
 import 'services/account_service.dart';
 import 'map_picker_screen.dart';
+import 'utils/home_box_utils.dart';
 
 // Optional, backend-fed extras. Leave null/default until you have a real
 // source for them — the UI degrades gracefully either way.
@@ -617,6 +618,16 @@ void _openEditAddressDialog(Map<String, dynamic> home) {
                   _emailSupport();
                 },
               ),
+              _accountRow(
+  icon: Icons.feedback_outlined,
+  iconColor: AppColors.warning,
+  title: 'Feedback',
+  subtitle: 'Tell us how we can improve',
+  onTap: () {
+    Navigator.pop(sheetContext);
+    _openFeedbackDialog();
+  },
+),
             ]),
           ],
         ),
@@ -655,6 +666,137 @@ void _openEditAddressDialog(Map<String, dynamic> home) {
       );
     }
   }
+  void _openFeedbackDialog() {
+  final controller = TextEditingController();
+  int rating = 0;
+
+  showDialog(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setDialogState) => AlertDialog(
+        backgroundColor: AppColors.cardBg,
+        shape: AppDecor.dialogShape,
+        title: const Text('Send feedback', style: AppText.dialogTitle),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('How was your experience?', style: AppText.faintCaption),
+              const SizedBox(height: 8),
+              Row(
+                children: List.generate(5, (i) {
+                  final filled = i < rating;
+                  return InkWell(
+                    onTap: () => setDialogState(() => rating = i + 1),
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Icon(
+                        filled ? Icons.star_rounded : Icons.star_border_rounded,
+                        color: AppColors.warning,
+                        size: 30,
+                      ),
+                    ),
+                  );
+                }),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                maxLines: 4,
+                maxLength: 500,
+                style: TextStyle(color: AppColors.textPrimary, fontSize: 14),
+                decoration: InputDecoration(
+                  hintText: 'Write your feedback here...',
+                  hintStyle: TextStyle(color: AppColors.textFaint),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: AppColors.borderMuted),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: AppColors.borderMuted),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: AppColors.primary),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(AppStrings.cancel, style: TextStyle(color: AppColors.textMuted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+            onPressed: () {
+              final text = controller.text.trim();
+              if (text.isEmpty && rating == 0) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Please add a rating or write something')),
+                );
+                return;
+              }
+              Navigator.pop(dialogContext);
+             _submitFeedback(rating, text);
+            },
+            child: Text('Send', style: TextStyle(color: AppColors.textPrimary)),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+Future<void> _submitFeedback(int rating, String feedback) async {
+  final name = _displayName.trim().isEmpty ? 'Guest' : _displayName.trim();
+  final phone = ApiConfig.stripCountryCode(widget.mobileNumber);
+
+  // Backend ku rating field illa -> feedback text kulla serthu anuppurom
+  final parts = <String>[];
+  if (rating > 0) parts.add('Rating: $rating / 5');
+  if (feedback.isNotEmpty) parts.add(feedback);
+  final message = parts.join('\n');
+
+  showDialog(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => const Center(child: CircularProgressIndicator()),
+  );
+
+  String resultMsg = 'Could not send feedback. Please try again.';
+  try {
+    final response = await ApiClient.post(
+      ApiConfig.appFeedbackUrl,
+      body: {
+        'name': name,
+        'phone': phone,
+        'feedback': message,
+      },
+    );
+
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      resultMsg = 'Thank you for your feedback!';
+    } else {
+      try {
+        final data = jsonDecode(response.body);
+        resultMsg = data['message']?.toString() ?? resultMsg;
+      } catch (_) {}
+    }
+  } catch (e) {
+    debugPrint('❌ Feedback submit error: $e');
+    resultMsg = AppStrings.networkError;
+  }
+
+  if (!mounted) return;
+  Navigator.of(context, rootNavigator: true).pop(); // loader close
+  ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(resultMsg)));
+}
 
   void _openReferSheet() {
     const referralMessage = AppStrings.referralMessage;
@@ -722,14 +864,101 @@ void _openEditAddressDialog(Map<String, dynamic> home) {
     Navigator.pushAndRemoveUntil(
         context, MaterialPageRoute(builder: (_) => const LoginScreen()), (route) => false);
   }
+  // Type "DELETE" to confirm. Returns true only if the user typed it correctly.
+Future<bool> _confirmDeleteByTyping() async {
+  final controller = TextEditingController();
+
+  final result = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        final matched = controller.text.trim().toUpperCase() == 'DELETE';
+
+        return AlertDialog(
+          backgroundColor: AppColors.cardBg,
+          shape: AppDecor.dialogShape,
+          title: Text(AppStrings.deleteAccountQ, style: AppText.dialogTitle),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  AppStrings.deleteAccountContent,
+                  style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                ),
+                const SizedBox(height: 14),
+                Text.rich(
+                  TextSpan(
+                    text: 'Type ',
+                    style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+                    children: [
+                      TextSpan(
+                        text: 'DELETE',
+                        style: TextStyle(
+                            color: AppColors.danger, fontWeight: FontWeight.w700),
+                      ),
+                      const TextSpan(text: ' to confirm'),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.characters,
+                  onChanged: (_) => setDialogState(() {}),
+                  style: TextStyle(color: AppColors.textPrimary, fontSize: 15),
+                  decoration: InputDecoration(
+                    hintText: 'DELETE',
+                    hintStyle: TextStyle(color: AppColors.textFaint),
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: AppColors.borderMuted),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: AppColors.borderMuted),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: AppColors.danger),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(AppStrings.cancel,
+                  style: TextStyle(color: AppColors.textMuted)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.danger,
+                disabledBackgroundColor: AppColors.danger.withValues(alpha: 0.35),
+              ),
+              onPressed: matched ? () => Navigator.pop(ctx, true) : null,
+              child: Text(AppStrings.deleteAccountConfirm,
+                  style: const TextStyle(color: Colors.white)),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  // dialog close animation mudinjathum controller dispose
+  WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
+  return result == true;
+}
     Future<void> _handleDeleteAccount() async {
-    final confirm = await showConfirmActionDialog(
-      context,
-      title: AppStrings.deleteAccountQ,
-      content: AppStrings.deleteAccountContent,
-      confirmLabel: AppStrings.deleteAccountConfirm,
-    );
-    if (confirm != true || !mounted) return;
+    final confirm = await _confirmDeleteByTyping();
+if (!confirm || !mounted) return;
 
     showDialog(
       context: context,
@@ -845,7 +1074,7 @@ Future<void> _refreshHomes({String? homeId}) async {
         if (match.isEmpty) return;
         final updated = HomeModel.fromMap(match.first);
 
-        dynamic existingKey;
+                dynamic existingKey;
         for (final k in _homeBox.keys) {
           final m = _homeBox.get(k)?.toMap();
           if (m?['id']?.toString() == homeId) {
@@ -854,25 +1083,16 @@ Future<void> _refreshHomes({String? homeId}) async {
           }
         }
         if (existingKey != null) {
-  await _homeBox.put(existingKey, updated); // order unchanged
-} else {
-  debugPrint('⚠️ homeId $homeId Hive-la illa, full refresh');
-  await _refreshHomes(); // add pannama full refresh
-}
+          await _homeBox.put(existingKey, updated); // order unchanged
+        } else {
+          debugPrint('⚠️ homeId $homeId Hive-la illa, adding');
+          await _homeBox.add(updated);
+        }
         return;
       }
 
       // ---------- FULL refresh: keep the previous order ----------
-      final oldOrder = _homeBox.values.map((h) => h.toMap()['id']?.toString()).toList();
-      parsedHomes.sort((a, b) {
-        final ia = oldOrder.indexOf(a['id']?.toString());
-        final ib = oldOrder.indexOf(b['id']?.toString());
-        return (ia == -1 ? 1 << 20 : ia).compareTo(ib == -1 ? 1 << 20 : ib);
-      });
-      await _homeBox.clear();
-      for (final h in parsedHomes) {
-        await _homeBox.add(HomeModel.fromMap(h));
-      }
+           await writeHomesToBox(_homeBox, parsedHomes);
     } catch (e) {
       debugPrint('❌ Profile refresh error: $e');
       if (mounted) {

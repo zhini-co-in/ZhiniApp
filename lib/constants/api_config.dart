@@ -64,5 +64,6 @@ static String customerBillingUrl(String phone, {String? homeId}) {
     static String get templateUrl => '$baseUrl/product/template';
     static String get bannersUrl => '$baseUrl/product/banners';   // route path-ku match pannunga
     static const String deleteAccountUrl = '$baseUrl/product/delete-account';
+    static const String appFeedbackUrl = '$baseUrl/product/feedback';
 
 }

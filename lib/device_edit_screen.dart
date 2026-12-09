@@ -19,6 +19,7 @@ class DeviceEditData {
   List<File> extraPhotos;
   List<String> removedExtraUrls;
   bool removeWarrantyCard;
+  File? mainPhoto; // main device photo (scan flow)
 
   DeviceEditData({
     this.product = '',
@@ -32,6 +33,7 @@ class DeviceEditData {
     List<File>? extraPhotos,
     List<String>? removedExtraUrls,
     this.removeWarrantyCard = false,
+    this.mainPhoto,
   })  : extraPhotos = extraPhotos ?? [],
         removedExtraUrls = removedExtraUrls ?? [];
 }
@@ -87,6 +89,7 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
       _model,
       _serial;
   File? _card;
+  File? _mainPhoto; // main device photo (captured / picked)
   bool _cardRemoved = false; // existing warranty card deleted (applied on save)
   late List<File> _extras;
   late List<String> _existingUrls;
@@ -111,6 +114,7 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
       if (mounted) setState(() {}); // refresh warranty status live
     });
     _card = d.warrantyCard;
+    _mainPhoto = widget.photoFile;
     _extras = List<File>.from(d.extraPhotos);
     _existingUrls = List<String>.from(widget.existingExtraUrls);
   }
@@ -180,19 +184,65 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
       }
     });
   }
+
   Future<void> _pickWarrantyDate() async {
-  final now = DateTime.now();
-  final picked = await showDatePicker(
-    context: context,
-    initialDate: now,
-    firstDate: DateTime(now.year - 20),
-    lastDate: DateTime(now.year + 30),
-  );
-  if (picked == null || !mounted) return;
-  final dd = picked.day.toString().padLeft(2, '0');
-  final mm = picked.month.toString().padLeft(2, '0');
-  setState(() => _warranty.text = '$dd/$mm/${picked.year}');
-}
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: now,
+      firstDate: DateTime(now.year - 20),
+      lastDate: DateTime(now.year + 30),
+    );
+    if (picked == null || !mounted) return;
+    final dd = picked.day.toString().padLeft(2, '0');
+    final mm = picked.month.toString().padLeft(2, '0');
+    setState(() => _warranty.text = '$dd/$mm/${picked.year}');
+  }
+
+  // Main device photo: camera / gallery
+  Future<void> _pickMainPhoto() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: AppColors.cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            ListTile(
+              leading:
+                  Icon(Icons.photo_camera_outlined, color: AppColors.primary),
+              title: Text('Take photo',
+                  style: TextStyle(color: AppColors.textPrimary)),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+            ListTile(
+              leading:
+                  Icon(Icons.photo_library_outlined, color: AppColors.primary),
+              title: Text('Choose from gallery',
+                  style: TextStyle(color: AppColors.textPrimary)),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    try {
+      final picked = await ImagePicker().pickImage(
+          source: source, imageQuality: 85, maxWidth: 1600, maxHeight: 1600);
+      if (picked == null || !mounted) return;
+      setState(() => _mainPhoto = File(picked.path));
+    } catch (e) {
+      debugPrint('❌ Main photo pick error: $e');
+      _snack('Could not load the photo');
+    }
+  }
 
   Future<void> _pickExtras() async {
     final picked = await ImagePicker()
@@ -225,6 +275,7 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
       extraPhotos: _extras,
       removedExtraUrls: _removedUrls,
       removeWarrantyCard: _card == null && _cardRemoved,
+      mainPhoto: _mainPhoto,
     );
     setState(() => _saving = true);
     final err = await widget.onSave(data);
@@ -350,8 +401,8 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
   }
 
   InputDecoration _dec(String hint, {Widget? suffix}) => InputDecoration(
-      hintText: hint,
-      suffixIcon: suffix,
+        hintText: hint,
+        suffixIcon: suffix,
         hintStyle: TextStyle(color: AppColors.textMuted, fontSize: 14),
         isDense: true,
         filled: true,
@@ -369,44 +420,46 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
             borderSide: BorderSide(color: AppColors.primary)),
       );
 
-Widget _row(String label, TextEditingController c,
-    {String hint = '', VoidCallback? onPickDate}) {
-  return Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: Row(
-      children: [
-        Expanded(
-          flex: 4,
-          child: Text(label,
-              style: TextStyle(color: AppColors.textMuted, fontSize: 15)),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          flex: 6,
-          child: TextField(
-            controller: c,
-            style: TextStyle(color: AppColors.textPrimary, fontSize: 15),
-            decoration: _dec(
-              hint,
-              suffix: onPickDate == null
-                  ? null
-                  : IconButton(
-                      icon: Icon(Icons.calendar_month_rounded,
-                          size: 20, color: AppColors.primary),
-                      onPressed: onPickDate,
-                    ),
+  Widget _row(String label, TextEditingController c,
+      {String hint = '', VoidCallback? onPickDate}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 4,
+            child: Text(label,
+                style: TextStyle(color: AppColors.textMuted, fontSize: 15)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            flex: 6,
+            child: TextField(
+              controller: c,
+              style: TextStyle(color: AppColors.textPrimary, fontSize: 15),
+              decoration: _dec(
+                hint,
+                suffix: onPickDate == null
+                    ? null
+                    : IconButton(
+                        icon: Icon(Icons.calendar_month_rounded,
+                            size: 20, color: AppColors.primary),
+                        onPressed: onPickDate,
+                      ),
+              ),
             ),
           ),
-        ),
-      ],
-    ),
-  );
-}
+        ],
+      ),
+    );
+  }
 
   Widget _heroImage() {
+    final photo = _mainPhoto;
     Widget img;
-    if (widget.photoFile != null) {
-      img = Image.file(widget.photoFile!, fit: BoxFit.cover, cacheWidth: 400);
+    if (photo != null) {
+      img = Image.file(photo,
+          fit: BoxFit.cover, width: 100, height: 90, cacheWidth: 400);
     } else if (widget.photoUrl != null && widget.photoUrl!.isNotEmpty) {
       img = Image.network(widget.photoUrl!,
           fit: BoxFit.cover,
@@ -415,14 +468,28 @@ Widget _row(String label, TextEditingController c,
     } else {
       img = Icon(widget.fallbackIcon, size: 40, color: AppColors.primary);
     }
-    return Container(
-      width: 100,
-      height: 90,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-          color: AppColors.primaryFaint,
-          borderRadius: BorderRadius.circular(14)),
-      child: Center(child: img),
+    final hasPhoto = photo != null;
+    return Column(
+      children: [
+        Container(
+          width: 100,
+          height: 90,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+              color: AppColors.primaryFaint,
+              borderRadius: BorderRadius.circular(14)),
+          child: Center(child: img),
+        ),
+        if (widget.photosEditable) ...[
+          const SizedBox(height: 8),
+          _pillBtn(
+            hasPhoto ? Icons.edit_outlined : Icons.add_a_photo_outlined,
+            hasPhoto ? 'Replace' : 'Upload',
+            AppColors.primary,
+            _pickMainPhoto,
+          ),
+        ],
+      ],
     );
   }
 
@@ -877,16 +944,22 @@ Widget _row(String label, TextEditingController c,
                       _box(
                         child: Column(
                           children: [
-                           _header(Icons.info_outline_rounded, 'Device Information'),
-const SizedBox(height: 12),
-_row('Brand', _brand, hint: 'e.g. Daikin'),
-_row('Warranty', _warranty,
-    hint: 'e.g. 2 years or pick date', onPickDate: _pickWarrantyDate),
-_warrantyStatus(),
-_row('Purchased From', _shop, hint: 'Shop / website'),
-_row('Shop Warranty', _shopWarranty, hint: 'Enter shop warranty'),
-_row('Model Number', _model, hint: 'Enter model number'),
-_row('Serial Number', _serial, hint: 'Enter serial number'),
+                            _header(Icons.info_outline_rounded,
+                                'Device Information'),
+                            const SizedBox(height: 12),
+                            _row('Brand', _brand, hint: 'e.g. Daikin'),
+                            _row('Warranty', _warranty,
+                                hint: 'e.g. 2 years or pick date',
+                                onPickDate: _pickWarrantyDate),
+                            _warrantyStatus(),
+                            _row('Purchased From', _shop,
+                                hint: 'Shop / website'),
+                            _row('Shop Warranty', _shopWarranty,
+                                hint: 'Enter shop warranty'),
+                            _row('Model Number', _model,
+                                hint: 'Enter model number'),
+                            _row('Serial Number', _serial,
+                                hint: 'Enter serial number'),
                           ],
                         ),
                       ),

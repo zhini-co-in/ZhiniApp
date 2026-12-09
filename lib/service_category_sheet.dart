@@ -99,7 +99,7 @@ class _ServiceCategorySheetState extends State<ServiceCategorySheet> {
             ],
           ),
           const SizedBox(height: 2),
-          const Text('Near your current location', style: AppText.faintCaption),
+          const Text('Near your home location', style: AppText.faintCaption),
           const SizedBox(height: 16),
           if (_loading)
             const Padding(

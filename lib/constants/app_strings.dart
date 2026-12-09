@@ -288,7 +288,7 @@ class AppStrings {
   static const String noTicketsMatchFilter = 'No tickets match this filter.';
   static const String quickBook = '⚡ QUICK BOOK';
   static String nearPincode(String pin) => 'Near pincode $pin';
-  static const String nearYourLocation = 'Near your current location';
+  static const String nearYourLocation = 'Near your home location';
   static String availableNow(int n) => '$n available now';
 
   // ===================================================================

@@ -36,6 +36,7 @@ import 'services/appliance_services_loader.dart';
 import 'services/banner_loader.dart';
 import 'widgets/zhini_logo.dart';
 import 'map_picker_screen.dart';
+import 'utils/home_box_utils.dart';
 
 // Called whenever HomeTab wants the Scan tab to open. `homeId` is the home
 // appliances should be attached to — pass null to make the backend create a
@@ -818,12 +819,9 @@ void didUpdateWidget(covariant HomeTab oldWidget) {
               }
               _restoreSelection();
             });
-                        _boxWriting = true;
+                                _boxWriting = true;
             try {
-              await _homeBox.clear();
-              for (final h in _homes) {
-                await _homeBox.add(HomeModel.fromMap(h));
-              }
+              await writeHomesToBox(_homeBox, _homes);
             } finally {
               _boxWriting = false;
             }
@@ -831,13 +829,10 @@ void didUpdateWidget(covariant HomeTab oldWidget) {
           }
 
           // ---------- Full refresh ----------
-          final ordered = _stableOrderHomes(_homes, dedupedHomes);
+                    final ordered = _stableOrderHomes(_homes, dedupedHomes);
           _boxWriting = true;
           try {
-            await _homeBox.clear();
-            for (final h in ordered) {
-              await _homeBox.add(HomeModel.fromMap(h));
-            }
+            await writeHomesToBox(_homeBox, ordered);
           } finally {
             _boxWriting = false;
           }

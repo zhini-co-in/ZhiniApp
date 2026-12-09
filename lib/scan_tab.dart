@@ -466,24 +466,24 @@ class _ScanTabState extends State<ScanTab> {
 
     final locationQuery = await _buildGpsLocationQuery() ?? '';
 
-// Registered home -> homeId anuppu (backend home oda lat/lng DB la irundhu edukkum)
-final registered = _currentHomeId != null &&
-    _effectiveAddress.trim().isNotEmpty &&
-    _effectiveAddress.trim().toLowerCase() != 'default';
-final homeQuery = registered
-    ? '&homeId=${Uri.encodeQueryComponent(_currentHomeId!)}'
-    : '';
+    // Registered home -> homeId anuppu (backend home oda lat/lng DB la irundhu edukkum)
+    final registered = _currentHomeId != null &&
+        _effectiveAddress.trim().isNotEmpty &&
+        _effectiveAddress.trim().toLowerCase() != 'default';
+    final homeQuery = registered
+        ? '&homeId=${Uri.encodeQueryComponent(_currentHomeId!)}'
+        : '';
 
     try {
       final response = await ApiClient.post(
-  '${ApiConfig.serviceLocatorUrl}'
-  '?brand=${Uri.encodeQueryComponent(_effectiveBrand ?? "")}'
-  '&product=${Uri.encodeQueryComponent(_resultLabel ?? "")}'
-  '&pincode=${Uri.encodeQueryComponent(_effectivePincode)}'
-  '&isUnderWarranty=$_isUnderWarrantyNow'
-  '$homeQuery'
-  '$locationQuery',
-);
+        '${ApiConfig.serviceLocatorUrl}'
+        '?brand=${Uri.encodeQueryComponent(_effectiveBrand ?? "")}'
+        '&product=${Uri.encodeQueryComponent(_resultLabel ?? "")}'
+        '&pincode=${Uri.encodeQueryComponent(_effectivePincode)}'
+        '&isUnderWarranty=$_isUnderWarrantyNow'
+        '$homeQuery'
+        '$locationQuery',
+      );
       debugPrint('🔍 Service locator status: ${response.statusCode}');
 
       if (response.statusCode == 200) {
@@ -549,8 +549,9 @@ final homeQuery = registered
     return manual == true;
   }
 
-  // Manual entry after a failed scan: opens the edit screen with empty
-  // details, then continues to the normal result card.
+  // Manual entry (top-right button OR failed-scan dialog): opens the edit
+  // screen with empty details (+ photo upload), then continues to the
+  // normal result card.
   Future<void> _addManually() async {
     _manualRequested = false;
     final result = await Navigator.push<DeviceEditData>(
@@ -568,8 +569,11 @@ final homeQuery = registered
 
     if (!mounted) return;
 
-    // User backed out -> back to live camera
+    // User backed out -> clear photo, back to live camera
     if (result == null) {
+      final img = _lastCapturedImage;
+      _lastCapturedImage = null;
+      if (img != null) img.delete().catchError((_) => img);
       await _cameraController?.resumePreview();
       _startLiveCountdown();
       return;
@@ -589,6 +593,7 @@ final homeQuery = registered
       _modelNumber = n(result.model);
       _serialNumber = n(result.serial);
       _extraPhotos = List<File>.from(result.extraPhotos);
+      _lastCapturedImage = result.mainPhoto; // photo uploaded / replaced
     });
 
     final services = await _fetchNearbyServices();
@@ -598,6 +603,20 @@ final homeQuery = registered
       _servicePage = 0;
       _showDetectedCard = true;
     });
+  }
+
+  // Top-right "Add manually" button -> pause camera, open manual entry.
+  // Photo upload is inside the edit screen (next to the photo box).
+  Future<void> _openManualAdd() async {
+    if (_aiThinking || _reviewing || _capturing) return;
+
+    // Manual add starts fresh (no old photo)
+    final old = _lastCapturedImage;
+    _lastCapturedImage = null;
+    if (old != null) old.delete().catchError((_) => old);
+
+    await _cameraController?.pausePreview();
+    await _addManually();
   }
 
   // ---------------------------------------------------------------------
@@ -690,6 +709,7 @@ final homeQuery = registered
       _modelNumber = n(result.model);
       _serialNumber = n(result.serial);
       _extraPhotos = List<File>.from(result.extraPhotos);
+      _lastCapturedImage = result.mainPhoto; // photo uploaded / replaced
     });
 
     if (_showDetectedCard) {
@@ -984,6 +1004,7 @@ final homeQuery = registered
       _modelNumber = null;
       _serialNumber = null;
       _extraPhotos = [];
+      _lastCapturedImage = null;
     });
 
     // Back to the live camera.
@@ -1140,6 +1161,34 @@ final homeQuery = registered
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
+                // ── Add manually (top right) ──
+                if (!_reviewing && !_aiThinking && !_capturing)
+                  GestureDetector(
+                    onTap: _openManualAdd,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.white70, width: 1),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.edit_outlined,
+                              color: Colors.white, size: 15),
+                          SizedBox(width: 6),
+                          Text('Add manually',
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
