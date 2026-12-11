@@ -233,29 +233,66 @@ class _ScanTabState extends State<ScanTab> {
       }
       if (!mounted) return;
 
-      setState(() {
-        _capturing = false;
-        _reviewing = true;
-        _reviewCountdown = _reviewSecs;
-      });
-
-      // 6..0 — if the user does nothing, the photo is cancelled and the
-      // camera starts again automatically.
-      _reviewTimer?.cancel();
-      _reviewTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-        if (!mounted) {
-          t.cancel();
-          return;
-        }
-        setState(() => _reviewCountdown--);
-        if (_reviewCountdown <= 0) {
-          t.cancel();
-          _cancelReview();
-        }
-      });
+      _beginReview();
     } catch (e) {
       debugPrint('❌ Capture error: $e');
       _startLiveCountdown();
+    }
+  }
+    // Photo review screen (OK / Cancel with 6..0 countdown)
+  void _beginReview() {
+    setState(() {
+      _capturing = false;
+      _reviewing = true;
+      _reviewCountdown = _reviewSecs;
+    });
+
+    // 6..0 — if the user does nothing, the photo is cancelled and the
+    // camera starts again automatically.
+    _reviewTimer?.cancel();
+    _reviewTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      setState(() => _reviewCountdown--);
+      if (_reviewCountdown <= 0) {
+        t.cancel();
+        _cancelReview();
+      }
+    });
+  }
+
+  // Gallery la irundhu photo select -> same review flow
+  Future<void> _pickFromGallery() async {
+    if (_capturing || _reviewing || _aiThinking) return;
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+      if (picked == null || !mounted) return;
+
+      // Copy to our own temp file, so cancel/delete never touches the
+      // user's original gallery photo.
+      final copyPath =
+          '${Directory.systemTemp.path}/gallery_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final copied = await File(picked.path).copy(copyPath);
+      await FileImage(copied).evict();
+
+      final previous = _lastCapturedImage;
+      _lastCapturedImage = copied;
+      if (previous != null && previous.path != copied.path) {
+        previous.delete().catchError((_) => previous);
+      }
+      if (!mounted) return;
+
+      _beginReview();
+    } catch (e) {
+      debugPrint('❌ Gallery pick error: $e');
+      _showSnack('Could not load the photo');
     }
   }
 
@@ -1194,17 +1231,43 @@ class _ScanTabState extends State<ScanTab> {
           ),
         ),
 
-        // Shutter button
+               // Gallery (left) + Shutter (center)
         if (!_reviewing && !_aiThinking)
           Positioned(
             left: 0,
             right: 0,
             bottom: 36,
-            child: Center(
-              child: ScanShutterButton(
-                busy: _capturing,
-                onTap: _capturing ? null : _captureForReview,
-              ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Left: gallery button
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.center,
+                    child: GestureDetector(
+                      onTap: _capturing ? null : _pickFromGallery,
+                      child: Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.45),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Colors.white70, width: 1.2),
+                        ),
+                        child: const Icon(Icons.photo_library_outlined,
+                            color: Colors.white, size: 24),
+                      ),
+                    ),
+                  ),
+                ),
+                // Center: shutter
+                ScanShutterButton(
+                  busy: _capturing,
+                  onTap: _capturing ? null : _captureForReview,
+                ),
+                // Right: empty, so shutter stays exactly in the center
+                const Expanded(child: SizedBox()),
+              ],
             ),
           ),
 

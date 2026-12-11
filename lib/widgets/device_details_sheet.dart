@@ -334,8 +334,13 @@ void showDeviceEditDialog(BuildContext context, DeviceEntry e, {VoidCallback? on
                         onPressed: (scanningCard || isSaving)
                             ? null
                             : () async {
+                                // High quality -> OCR can read small card text
                                 final picked = await ImagePicker().pickImage(
-                                    source: ImageSource.gallery, imageQuality: 80);
+                                  source: ImageSource.gallery,
+                                  imageQuality: 90,
+                                  maxWidth: 2400,
+                                  maxHeight: 2400,
+                                );
                                 if (picked == null) return;
 
                                 final file = File(picked.path);
@@ -564,7 +569,7 @@ Map<String, dynamic> _nearbyBody(DeviceEntry e) => {
       'product': e.product,
       'isUnderWarranty': e.isUnderWarranty,
       if (e.pincode.isNotEmpty) 'pincode': e.pincode,
-      if (_isRegisteredHome(e)) 'homeId': e.homeId, // 👈 NEW
+      if (_isRegisteredHome(e)) 'homeId': e.homeId,
       if (e.latitude != null && e.longitude != null) ...{
         'latitude': e.latitude,
         'longitude': e.longitude,
@@ -713,9 +718,9 @@ void showDeviceServiceSheet(
                               const SizedBox(height: 6),
                               ElevatedButton.icon(
                                 onPressed: (hasPhone && hasHome)
-    ? () => _openBookingDialog(
-        context, sheetContext, p, e, mobileNumber, name)
-    : null,
+                                    ? () => _openBookingDialog(
+                                        context, sheetContext, p, e, mobileNumber, name)
+                                    : null,
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: AppColors.primary,
                                   padding: const EdgeInsets.symmetric(vertical: 8),
@@ -754,11 +759,11 @@ Future<bool> _submitServiceTicket(
   String? availableTime,
 }) async {
   final homeId = device.homeId;
-if (homeId == null || homeId.isEmpty) {
-  ScaffoldMessenger.of(context)
-      .showSnackBar(const SnackBar(content: Text(AppStrings.noHomeSelected)));
-  return false;
-}
+  if (homeId == null || homeId.isEmpty) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text(AppStrings.noHomeSelected)));
+    return false;
+  }
   final providerMobile = (provider['mobile'] ?? provider['phone'])?.toString();
   if (providerMobile == null || providerMobile.isEmpty || providerMobile == 'N/A') {
     ScaffoldMessenger.of(context).showSnackBar(

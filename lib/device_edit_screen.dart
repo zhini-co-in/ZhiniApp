@@ -137,9 +137,9 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
   Future<void> _pickCard() async {
     final picked = await ImagePicker().pickImage(
         source: ImageSource.gallery,
-        imageQuality: 70,
-        maxWidth: 1600,
-        maxHeight: 1600);
+        imageQuality: 90,
+        maxWidth: 2400,
+        maxHeight: 2400);
     if (picked == null || !mounted) return;
     final file = File(picked.path);
     setState(() {
@@ -1073,6 +1073,51 @@ final _labelLine = RegExp(
 String _cleanVal(String s) =>
     s.replaceAll(RegExp(r'^[\s:\-#.]+'), '').replaceAll(RegExp(r'[\s,;:]+$'), '').trim();
 
+const _numWords = {
+  'one': 1,
+  'two': 2,
+  'three': 3,
+  'four': 4,
+  'five': 5,
+  'six': 6,
+  'seven': 7,
+  'eight': 8,
+  'nine': 9,
+  'ten': 10,
+  'twelve': 12,
+};
+
+// Wider fallback: number words ("one year") + label and value far apart
+// (table style cards where "Warranty Period" and "1 Year" are on
+// different lines).
+String? _fallbackPeriod(String flat) {
+  const numPat =
+      r'\b(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\b';
+  final patterns = <RegExp>[
+    RegExp(r'(?:warranty|guarantee)[^0-9]{0,40}?' +
+        numPat +
+        r'\s*-?\s*' +
+        _periodUnit),
+    RegExp(numPat +
+        r'\s*-?\s*' +
+        _periodUnit +
+        r'[^.]{0,60}(?:warranty|guarantee)'),
+    RegExp(r'(?:warranty|guarantee)[^0-9]{0,200}?' +
+        numPat +
+        r'\s*-?\s*' +
+        _periodUnit),
+  ];
+  for (final p in patterns) {
+    final m = p.firstMatch(flat);
+    if (m == null) continue;
+    final g = m.group(1)!;
+    final n = int.tryParse(g) ?? _numWords[g];
+    if (n == null || n <= 0) continue;
+    return _normPeriod(n, m.group(2)!);
+  }
+  return null;
+}
+
 String? _periodFrom(String s) {
   final m = RegExp(r'(\d{1,3})\s*-?\s*' + _periodUnit, caseSensitive: false)
       .firstMatch(s);
@@ -1129,21 +1174,7 @@ WarrantyCardInfo parseCardInfo(String raw) {
   final wp = _valueFor(
       lines, RegExp(r'^warranty\s*period\b(?<v>.*)$', caseSensitive: false));
   if (wp != null) warranty = _periodFrom(wp);
-  if (warranty == null) {
-    for (final p in <String>[
-      r'(?:warranty|guarantee)[^0-9]{0,40}(\d{1,3})\s*-?\s*' + _periodUnit,
-      r'(\d{1,3})\s*-?\s*' +
-          _periodUnit +
-          r'(?:\s+[a-z]+){0,3}\s+(?:warranty|guarantee)',
-    ]) {
-      final m = RegExp(p).firstMatch(flat);
-      if (m == null) continue;
-      final n = int.tryParse(m.group(1)!);
-      if (n == null || n <= 0) continue;
-      warranty = _normPeriod(n, m.group(2)!);
-      break;
-    }
-  }
+  warranty ??= _fallbackPeriod(flat);
 
   // ---- shop warranty ----
   String? shopWarranty;
