@@ -1,38 +1,25 @@
 import 'package:flutter/material.dart';
 import 'theme/app_theme.dart';
+import 'theme/theme_controller.dart';
 import 'service_ticket_card.dart';
 import 'services/ticket_service.dart';
 import 'billing_screen.dart';
-import 'utils/whatsapp_share.dart';        // 👈 ADD
+import 'utils/whatsapp_share.dart';
 import 'utils/manual_ticket_store.dart';
 
 // ===========================================================================
 // LOCAL (UI-ONLY) STAGE MODEL
 // ===========================================================================
 //
-// Backend / Wekan board only understands these statuses:
-//   NEW, ACCEPTED, REJECTED, IN_PROGRESS, WAITING_FOR_PARTS, COMPLETED
-//
-// The richer flow the provider sees (Reached → Service here / Taking
-// product → handover time → Work in progress / Waiting for parts) is
-// tracked entirely on-device as a `_LocalStage`. Only when a stage maps
-// to a real backend status do we call TicketService.updateTicketStatus.
-//
-// ⚠️ Because "reached", "on-site vs product-taken", and handoverTime are
-// NOT persisted to the backend, they reset to a sane default if the app
-// is killed and reopened mid-job (see _resumeLocalStageFromBackend()).
-// If you later add columns for these on the backend, wire them in at
-// the marked TODOs below.
-//
-//   LocalStage           │ Backend call
-//   ──────────────────────────────────────
-//   accepted              │ (none — already ACCEPTED)
-//   reached                │ (none — local only)
-//   onSite                  │ IN_PROGRESS
-//   productTaken             │ IN_PROGRESS
-//   productInProgress          │ IN_PROGRESS
-//   waitingForParts              │ WAITING_FOR_PARTS
-//   completed                     │ COMPLETED
+//   LocalStage           │ Backend call (newStatus)   │ WhatsApp
+//   ───────────────────────────────────────────────────────────────
+//   accepted              │ (none — already ACCEPTED)  │ backend (on accept)
+//   reached                │ REACHED (notify-only)      │ backend
+//   onSite                  │ IN_PROGRESS                │ Flutter
+//   productTaken             │ IN_PROGRESS                │ Flutter
+//   productInProgress          │ IN_PROGRESS                │ none
+//   waitingForParts              │ WAITING_FOR_PARTS          │ backend
+//   completed                     │ COMPLETED                  │ backend
 
 enum LocalStage {
   accepted,
@@ -46,6 +33,7 @@ enum LocalStage {
 
 class _BackendStatus {
   static const accepted = 'ACCEPTED';
+  static const reached = 'REACHED';
   static const inProgress = 'IN_PROGRESS';
   static const waitingForParts = 'WAITING_FOR_PARTS';
   static const completed = 'COMPLETED';
@@ -54,6 +42,8 @@ class _BackendStatus {
 extension on LocalStage {
   String? get backendStatus {
     switch (this) {
+      case LocalStage.reached:
+        return null; // _goToStage la special-case (notify-only) handle aagudhu
       case LocalStage.onSite:
       case LocalStage.productTaken:
       case LocalStage.productInProgress:
@@ -62,8 +52,6 @@ extension on LocalStage {
         return _BackendStatus.waitingForParts;
       case LocalStage.completed:
         return _BackendStatus.completed;
-      case LocalStage.reached:
-        return null;   // 🔄 'REACHED' -> null — local only, WhatsApp trigger வேற வழியில பண்ணணும்
       case LocalStage.accepted:
         return null;
     }
@@ -117,8 +105,6 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   LocalStage _resumeLocalStageFromBackend(String backendStatus) {
     switch (backendStatus.toUpperCase()) {
       case _BackendStatus.inProgress:
-        // Could be on-site or product-taken — default to a generic
-        // "working" screen rather than re-asking Reached.
         return LocalStage.productInProgress;
       case _BackendStatus.waitingForParts:
         return LocalStage.waitingForParts;
@@ -129,25 +115,41 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     }
   }
 
-Future<void> _goToStage(LocalStage newStage, {DateTime? handoverTime}) async {
+  Future<void> _goToStage(LocalStage newStage, {DateTime? handoverTime}) async {
     if (_updating) return;
-    final backendStatus = newStage.backendStatus;
 
-    // Local-only transition (Reached) — no network call needed.
+    // Same stage-ah thirumba tap panna duplicate call venaam
+    // (handover time maathura case thavira).
+    if (newStage == _stage && handoverTime == null) return;
+
+    // REACHED: backend call notification ku mattum. Fail aanalum UI rollback aagaadhu.
+    if (newStage == LocalStage.reached) {
+      setState(() => _stage = LocalStage.reached);
+      try {
+        await TicketService.updateTicketStatus(
+          ticketId: widget.ticket.id,
+          newStatus: _BackendStatus.reached,
+        );
+      } catch (e) {
+        debugPrint('REACHED notify failed (ignored): $e');
+      }
+      return;
+    }
+
+    final backendStatus = newStage.backendStatus;
+    final previousStage = _stage;
+
+    // Local-only transition (backend call illa)
     if (backendStatus == null) {
       setState(() {
         _stage = newStage;
         if (handoverTime != null) _handoverTime = handoverTime;
       });
-      if (newStage == LocalStage.reached) {
-        await _maybeSendWhatsApp(newStage);   // 👈 ADD
-      }
       return;
     }
 
-    setState(() => _updating = true);
-    final previousStage = _stage;
     setState(() {
+      _updating = true;
       _stage = newStage;
       if (handoverTime != null) _handoverTime = handoverTime;
     });
@@ -157,18 +159,28 @@ Future<void> _goToStage(LocalStage newStage, {DateTime? handoverTime}) async {
         ticketId: widget.ticket.id,
         newStatus: backendStatus,
       );
-      await _maybeSendWhatsApp(newStage);   // 👈 ADD — status update success ஆனதும்
+
+      // Backend la illaadha 2 message mattum Flutter la anupurom.
+      // (Handover time mattum maathumbodhu thirumba anuppa vendaam.)
+      if (previousStage != newStage &&
+          (newStage == LocalStage.onSite ||
+              newStage == LocalStage.productTaken)) {
+        await _maybeSendWhatsApp(newStage);
+      }
+
       if (newStage == LocalStage.completed && mounted) {
         Navigator.pop(context, 'COMPLETED');
         return;
       }
     } catch (e) {
+      debugPrint('❌ Status update failed ($backendStatus): $e');
       if (mounted) {
         setState(() => _stage = previousStage); // rollback
+        final reason = e.toString().replaceFirst('Exception: ', '');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: _card,
-            content: Text('Could not update status. Try again.',
+            content: Text('Could not update status: $reason',
                 style: TextStyle(color: AppColors.textPrimary)),
           ),
         );
@@ -177,40 +189,43 @@ Future<void> _goToStage(LocalStage newStage, {DateTime? handoverTime}) async {
       if (mounted) setState(() => _updating = false);
     }
   }
-Future<void> _maybeSendWhatsApp(LocalStage stage) async {
-    final isManual = await ManualTicketStore.isManual(widget.ticket.id);
+
+  /// Only for messages the backend does NOT send (onSite, productTaken).
+  /// reached / waitingForParts / completed -> backend anuppum.
+  Future<void> _maybeSendWhatsApp(LocalStage stage) async {
+    final isManual = widget.ticket.source == 'MANUAL' ||
+        await ManualTicketStore.isManual(widget.ticket.id);
     if (!isManual) return;
     if (widget.ticket.customerPhone.isEmpty) return;
 
     String? message;
     switch (stage) {
-      case LocalStage.reached:
-        message = "Hi ${widget.ticket.customerName}, your technician has *reached* "
-            "your location for Ticket ${widget.ticket.id}. 🚗";
-        break;
-      case LocalStage.onSite:                              // 👈 ADD
+      case LocalStage.onSite:
         message = "Hi ${widget.ticket.customerName}, your technician is now "
             "*servicing* your ${widget.ticket.appliance} on-site (Ticket ${widget.ticket.id}). 🔧";
         break;
-      case LocalStage.productTaken:                         // 👈 ADD
+      case LocalStage.productTaken:
         message = "Hi ${widget.ticket.customerName}, your ${widget.ticket.appliance} has been "
             "*picked up* for repair (Ticket ${widget.ticket.id}). We'll keep you updated. 📦";
         break;
-      case LocalStage.waitingForParts:
-        message = "Hi ${widget.ticket.customerName}, your service (Ticket ${widget.ticket.id}) "
-            "is currently *waiting for spare parts*. ⏳ We'll update you once work resumes.";
-        break;
-      case LocalStage.completed:
-        message = "Hi ${widget.ticket.customerName}, your service (Ticket ${widget.ticket.id}) "
-            "has been marked *completed* ✅. Thank you for using our service!\n\n"
-            "📲 Install our app to track this appliance, view service history, "
-            "and book future repairs faster: <APP_DOWNLOAD_LINK>";
-        break;
       default:
-        return;   // productInProgress (toggle chip) — no separate message, same as productTaken flow
+        return;
     }
 
     await shareViaWhatsApp(phone: widget.ticket.customerPhone, message: message);
+  }
+
+  /// Date/time picker theme — app la light/dark ku match aagum.
+  ThemeData _pickerTheme() {
+    final dark = ThemeController.isDark;
+    return dark
+        ? ThemeData.dark().copyWith(
+            colorScheme: const ColorScheme.dark(
+                primary: _accent, surface: Color(0xFF0F2038)),
+          )
+        : ThemeData.light().copyWith(
+            colorScheme: const ColorScheme.light(primary: _accent),
+          );
   }
 
   Future<void> _pickHandoverTime() async {
@@ -219,28 +234,19 @@ Future<void> _maybeSendWhatsApp(LocalStage stage) async {
       initialDate: DateTime.now(),
       firstDate: DateTime.now(),
       lastDate: DateTime.now().add(const Duration(days: 60)),
-      builder: (context, child) => Theme(
-        data: ThemeData.dark().copyWith(
-          colorScheme: ColorScheme.dark(primary: _accent, surface: _card),
-        ),
-        child: child!,
-      ),
+      builder: (context, child) => Theme(data: _pickerTheme(), child: child!),
     );
     if (date == null || !mounted) return;
 
     final time = await showTimePicker(
       context: context,
       initialTime: TimeOfDay.now(),
-      builder: (context, child) => Theme(
-        data: ThemeData.dark().copyWith(
-          colorScheme: ColorScheme.dark(primary: _accent, surface: _card),
-        ),
-        child: child!,
-      ),
+      builder: (context, child) => Theme(data: _pickerTheme(), child: child!),
     );
     if (time == null || !mounted) return;
 
-    final combined = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    final combined =
+        DateTime(date.year, date.month, date.day, time.hour, time.minute);
     await _goToStage(LocalStage.productTaken, handoverTime: combined);
   }
 
@@ -304,7 +310,9 @@ Future<void> _maybeSendWhatsApp(LocalStage stage) async {
               children: [
                 Text(widget.ticket.appliance,
                     style: TextStyle(
-                        color: AppColors.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w700)),
+                        color: AppColors.textPrimary,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700)),
                 const SizedBox(height: 2),
                 Text(widget.ticket.issue,
                     maxLines: 2,
@@ -363,11 +371,15 @@ Future<void> _maybeSendWhatsApp(LocalStage stage) async {
                   shape: BoxShape.circle,
                   color: isDone ? _green : (isCurrent ? _accent : _card),
                   border: Border.all(
-                    color: isDone ? _green : (isCurrent ? _accent : AppColors.textDisabled),
+                    color: isDone
+                        ? _green
+                        : (isCurrent ? _accent : AppColors.textDisabled),
                     width: 2,
                   ),
                 ),
-                child: isDone ? Icon(Icons.check, size: 8, color: AppColors.textPrimary) : null,
+                child: isDone
+                    ? Icon(Icons.check, size: 8, color: AppColors.onPrimary)
+                    : null,
               ),
               const SizedBox(height: 6),
               Text(
@@ -410,7 +422,8 @@ Future<void> _maybeSendWhatsApp(LocalStage stage) async {
           icon: Icons.handshake_rounded,
           iconColor: _accent,
           title: 'How will you handle this?',
-          subtitle: 'Choose whether you\'ll fix it on the spot or take the product with you.',
+          subtitle:
+              'Choose whether you\'ll fix it on the spot or take the product with you.',
           child: Column(
             children: [
               _optionCard(
@@ -487,18 +500,21 @@ Future<void> _maybeSendWhatsApp(LocalStage stage) async {
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.event_available_rounded, color: _amber, size: 18),
+                  const Icon(Icons.event_available_rounded,
+                      color: _amber, size: 18),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       'Handover: ${_formatDateTime(_handoverTime!)}',
-                      style: TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
+                      style: TextStyle(
+                          color: AppColors.textSecondary, fontSize: 12.5),
                     ),
                   ),
                   TextButton(
                     onPressed: _pickHandoverTime,
                     style: TextButton.styleFrom(padding: EdgeInsets.zero),
-                    child: const Text('Change', style: TextStyle(color: _accent, fontSize: 12)),
+                    child: const Text('Change',
+                        style: TextStyle(color: _accent, fontSize: 12)),
                   ),
                 ],
               ),
@@ -506,7 +522,10 @@ Future<void> _maybeSendWhatsApp(LocalStage stage) async {
           ],
           const SizedBox(height: 20),
           Text('Current progress',
-              style: TextStyle(color: AppColors.textMuted, fontSize: 12.5, fontWeight: FontWeight.w600)),
+              style: TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600)),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -515,7 +534,8 @@ Future<void> _maybeSendWhatsApp(LocalStage stage) async {
                   label: 'Work in progress',
                   icon: Icons.autorenew_rounded,
                   color: _accent,
-                  selected: _stage == LocalStage.productInProgress || _stage == LocalStage.productTaken,
+                  selected: _stage == LocalStage.productInProgress ||
+                      _stage == LocalStage.productTaken,
                   onTap: () => _goToStage(LocalStage.productInProgress),
                 ),
               ),
@@ -543,52 +563,53 @@ Future<void> _maybeSendWhatsApp(LocalStage stage) async {
     );
   }
 
-Future<void> _confirmComplete() async {
-  final confirmed = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: _card,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      title: Text('Mark as complete?', style: TextStyle(color: AppColors.textPrimary)),
-      content: Text(
-        'This will close the job as completed. Make sure the work is fully done.',
-        style: TextStyle(color: AppColors.textSecondary),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, false),
-          child: Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
+  Future<void> _confirmComplete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text('Mark as complete?',
+            style: TextStyle(color: AppColors.textPrimary)),
+        content: Text(
+          'This will close the job as completed. Make sure the work is fully done.',
+          style: TextStyle(color: AppColors.textSecondary),
         ),
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Complete', style: TextStyle(color: _green)),
-        ),
-      ],
-    ),
-  );
-  if (confirmed != true || !mounted) return;
-
-  // Bill raise + payment collection happens here. BillingScreen itself
-  // calls TicketService.addTicketBilling() and updateTicketStatus()
-  // and pops with 'COMPLETED' once both succeed.
-  final result = await Navigator.push<String>(
-    context,
-    MaterialPageRoute(
-      builder: (_) => BillingScreen(
-        ticketId: widget.ticket.id,
-        ticketMongoId: widget.ticket.mongoId ?? '',
-        customerName: widget.ticket.customerName,
-        appliance: widget.ticket.appliance,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Complete', style: TextStyle(color: _green)),
+          ),
+        ],
       ),
-    ),
-  );
+    );
+    if (confirmed != true || !mounted) return;
 
-  if (result == 'COMPLETED' && mounted) {
-    setState(() => _stage = LocalStage.completed);
-    await _maybeSendWhatsApp(LocalStage.completed);
-    Navigator.pop(context, 'COMPLETED');
+    // Bill raise + payment collection happens here. BillingScreen itself
+    // calls TicketService.addTicketBilling() and updateTicketStatus()
+    // and pops with 'COMPLETED' once both succeed.
+    final result = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BillingScreen(
+          ticketId: widget.ticket.id,
+          ticketMongoId: widget.ticket.mongoId ?? '',
+          customerName: widget.ticket.customerName,
+          appliance: widget.ticket.appliance,
+        ),
+      ),
+    );
+
+    if (result == 'COMPLETED' && mounted) {
+      setState(() => _stage = LocalStage.completed);
+      // COMPLETED WhatsApp backend anuppum — inga anupna double aagum.
+      Navigator.pop(context, 'COMPLETED');
+    }
   }
-}
 
   // -------------------------------------------------------------------
   // Reusable pieces
@@ -606,7 +627,8 @@ Future<void> _confirmComplete() async {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _iconHeader(icon: icon, iconColor: iconColor, title: title, subtitle: subtitle),
+          _iconHeader(
+              icon: icon, iconColor: iconColor, title: title, subtitle: subtitle),
           const SizedBox(height: 28),
           child,
         ],
@@ -634,9 +656,14 @@ Future<void> _confirmComplete() async {
         ),
         const SizedBox(height: 14),
         Text(title,
-            style: TextStyle(color: AppColors.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+            style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
-        Text(subtitle, style: TextStyle(color: AppColors.textMuted, fontSize: 12.5, height: 1.4)),
+        Text(subtitle,
+            style: TextStyle(
+                color: AppColors.textMuted, fontSize: 12.5, height: 1.4)),
       ],
     );
   }
@@ -677,10 +704,15 @@ Future<void> _confirmComplete() async {
                   children: [
                     Text(title,
                         style: TextStyle(
-                            color: AppColors.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w700)),
+                            color: AppColors.textPrimary,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700)),
                     const SizedBox(height: 3),
                     Text(subtitle,
-                        style: TextStyle(color: AppColors.textMuted, fontSize: 11.5, height: 1.3)),
+                        style: TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 11.5,
+                            height: 1.3)),
                   ],
                 ),
               ),
@@ -709,11 +741,14 @@ Future<void> _confirmComplete() async {
           padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: selected ? color : AppColors.borderSubtle, width: selected ? 1.4 : 1),
+            border: Border.all(
+                color: selected ? color : AppColors.borderSubtle,
+                width: selected ? 1.4 : 1),
           ),
           child: Column(
             children: [
-              Icon(icon, color: selected ? color : AppColors.textFaint, size: 20),
+              Icon(icon,
+                  color: selected ? color : AppColors.textFaint, size: 20),
               const SizedBox(height: 6),
               Text(
                 label,
@@ -752,11 +787,15 @@ Future<void> _confirmComplete() async {
             ? SizedBox(
                 width: 16,
                 height: 16,
-                child: CircularProgressIndicator(color: AppColors.onPrimary, strokeWidth: 2),
+                child: CircularProgressIndicator(
+                    color: AppColors.onPrimary, strokeWidth: 2),
               )
-            : Icon(icon, color: AppColors.textPrimary, size: 18),
+            : Icon(icon, color: AppColors.onPrimary, size: 18),
         label: Text(label,
-            style: TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w600)),
+            style: TextStyle(
+                color: AppColors.onPrimary,
+                fontSize: 15,
+                fontWeight: FontWeight.w600)),
       ),
     );
   }

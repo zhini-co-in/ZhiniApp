@@ -9,6 +9,7 @@ import '../manual_ticket_create_screen.dart';
 import 'widgets/theme_mode_toggle.dart';
 import 'edit_provider_profile_screen.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'theme/theme_controller.dart';
 
 // ===========================================================================
 // SHELL — Home / Jobs / Customers / Profile
@@ -104,6 +105,74 @@ class _ServiceProviderDashboardState extends State<ServiceProviderDashboard> {
     );
   }
 
+ @override
+Widget build(BuildContext context) {
+  // Theme maarumbodhu (light/dark) full dashboard fresh-ah rebuild aagum.
+  return ValueListenableBuilder<bool>(
+    valueListenable: ThemeController.notifier,
+    builder: (context, isDark, _) => KeyedSubtree(
+      key: ValueKey('dash_$isDark'),
+      child: _buildDashboard(context),
+    ),
+  );
+}
+
+Widget _buildDashboard(BuildContext context) {
+  final providerMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
+
+  final tabs = [
+    _HomeTab(
+      name: _name,
+      mobileNumber: widget.mobileNumber,
+      rating: _rating,
+      category: _category,
+      isAvailable: _isAvailable,
+      onAvailabilityChanged: _toggleAvailability,
+      refreshTick: _homeRefreshTick,
+      onRefresh: _refreshHome,
+    ),
+    _JobsTab(
+      providerMobile: providerMobile,
+      isActive: _tabIndex == 1,
+    ),
+    _CustomersTab(
+      providerMobile: providerMobile,
+      isActive: _tabIndex == 2,
+    ),
+    _ProfileTab(
+      name: _name,
+      mobileNumber: widget.mobileNumber,
+      rating: _rating,
+      category: _category,
+      onLogout: _logout,
+      onEditProfile: _openEditProfile,
+    ),
+  ];
+
+  return PopScope(
+    canPop: false,
+    child: Scaffold(
+      backgroundColor: AppColors.scaffoldBg,
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [AppColors.scaffoldBg, AppColors.cardBg],
+          ),
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: IndexedStack(index: _tabIndex, children: tabs),
+        ),
+      ),
+      bottomNavigationBar: _BottomNavBar(
+        currentIndex: _tabIndex,
+        onTap: _onTabTap,
+      ),
+    ),
+  );
+}
   Future<void> _logout() async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -137,64 +206,6 @@ class _ServiceProviderDashboardState extends State<ServiceProviderDashboard> {
         (route) => false,
       );
     }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final providerMobile = ApiConfig.stripCountryCode(widget.mobileNumber);
-
-    final tabs = [
-      _HomeTab(
-        name: _name,
-        mobileNumber: widget.mobileNumber,
-        rating: _rating,
-        category: _category,
-        isAvailable: _isAvailable,
-        onAvailabilityChanged: _toggleAvailability,
-        refreshTick: _homeRefreshTick,
-        onRefresh: _refreshHome,
-      ),
-      _JobsTab(
-        providerMobile: providerMobile,
-        isActive: _tabIndex == 1,
-      ),
-      _CustomersTab(
-        providerMobile: providerMobile,
-        isActive: _tabIndex == 2,
-      ),
-      _ProfileTab(
-        name: _name,
-        mobileNumber: widget.mobileNumber,
-        rating: _rating,
-        category: _category,
-        onLogout: _logout,
-        onEditProfile: _openEditProfile,
-      ),
-    ];
-
-    return PopScope(
-      canPop: false,
-      child: Scaffold(
-        backgroundColor: AppColors.scaffoldBg,
-        body: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [AppColors.scaffoldBg, AppColors.cardBg],
-            ),
-          ),
-          child: SafeArea(
-            bottom: false,
-            child: IndexedStack(index: _tabIndex, children: tabs),
-          ),
-        ),
-        bottomNavigationBar: _BottomNavBar(
-          currentIndex: _tabIndex,
-          onTap: _onTabTap,
-        ),
-      ),
-    );
   }
 }
 
