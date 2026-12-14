@@ -54,8 +54,6 @@ static String customerBillingUrl(String phone, {String? homeId}) {
   if (homeId == null || homeId.isEmpty) return base;
   return '$base?homeId=${Uri.encodeQueryComponent(homeId)}';
 }
-
-    static String cancelTicketUrl() => '$baseUrl/service/cancel-ticket';
     static String get createHomeUrl => '$baseUrl/product/home'; // adjust path if different on your backend
     static String deleteRoomUrl(String homeId) => '$baseUrl/product/delete-room/$homeId';
     static const String crashLogUrl = '$baseUrl/crash/add';
@@ -65,5 +63,6 @@ static String customerBillingUrl(String phone, {String? homeId}) {
     static String get bannersUrl => '$baseUrl/product/banners';   // route path-ku match pannunga
     static const String deleteAccountUrl = '$baseUrl/product/delete-account';
     static const String appFeedbackUrl = '$baseUrl/product/feedback';
+    static String get rejectTicketUrl => '$baseUrl/service/reject-ticket';
 
 }

@@ -83,7 +83,7 @@ class _ServiceProviderDashboardState extends State<ServiceProviderDashboard> {
   }
 
   // TODO: replace with real values from your backend.
-  final double _rating = 4.8;
+  final double _rating = 5.0;
   final String _category = 'AC & Refrigeration';
 
   void _toggleAvailability(bool value) {

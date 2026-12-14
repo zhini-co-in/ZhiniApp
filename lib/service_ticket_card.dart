@@ -63,6 +63,125 @@ class ServiceTicket {
 }
 
 // ---------------------------------------------------------------------
+// REJECT REASON SHEET
+// Own StatefulWidget so the TextEditingController is disposed safely
+// (after the sheet's close animation finishes).
+// Pops the chosen reason (String) or null if the provider goes back.
+// ---------------------------------------------------------------------
+class _RejectReasonSheet extends StatefulWidget {
+  final String customerName;
+
+  const _RejectReasonSheet({required this.customerName});
+
+  @override
+  State<_RejectReasonSheet> createState() => _RejectReasonSheetState();
+}
+
+class _RejectReasonSheetState extends State<_RejectReasonSheet> {
+  static const _reasons = [
+    'Too far from my location',
+    'Not available at that time',
+    'I don\'t service this appliance',
+    'Spare parts not available',
+    'Other',
+  ];
+
+  String? _selected;
+  final TextEditingController _otherCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _otherCtrl.dispose();
+    super.dispose();
+  }
+
+  bool get _isOther => _selected == 'Other';
+
+  bool get _canSubmit =>
+      _selected != null && (!_isOther || _otherCtrl.text.trim().isNotEmpty);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+          20, 20, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Why are you declining?',
+                style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text('${widget.customerName} will be notified',
+                style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _reasons.map((r) {
+                final sel = _selected == r;
+                return ChoiceChip(
+                  label: Text(r),
+                  selected: sel,
+                  onSelected: (_) => setState(() => _selected = r),
+                  selectedColor: AppColors.primary,
+                  backgroundColor: AppColors.cardBgAlt,
+                  labelStyle: TextStyle(
+                      color: sel ? AppColors.onPrimary : AppColors.textSecondary,
+                      fontSize: 12.5),
+                );
+              }).toList(),
+            ),
+            if (_isOther) ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _otherCtrl,
+                maxLines: 2,
+                maxLength: 150,
+                onChanged: (_) => setState(() {}),
+                style: TextStyle(color: AppColors.textPrimary),
+                decoration: InputDecoration(
+                  hintText: 'Type your reason',
+                  hintStyle: TextStyle(color: AppColors.textDisabled),
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context), // returns null
+                    child: Text('Back',
+                        style: TextStyle(color: AppColors.textSecondary)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _canSubmit
+                        ? () => Navigator.pop(
+                            context, _isOther ? _otherCtrl.text.trim() : _selected)
+                        : null,
+                    style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.danger),
+                    child: const Text('Decline'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------
 // SECTION WIDGET — "New requests" + "In progress" lists
 // ---------------------------------------------------------------------
 class IncomingTicketsSection extends StatefulWidget {
@@ -123,7 +242,28 @@ class _IncomingTicketsSectionState extends State<IncomingTicketsSection> {
     }
   }
 
+  /// Shows the reason sheet. Returns the reason, or null if dismissed.
+  Future<String?> _askRejectReason(ServiceTicket ticket) {
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true, // sheet rises above the keyboard
+      backgroundColor: AppColors.cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _RejectReasonSheet(customerName: ticket.customerName),
+    );
+  }
+
   Future<void> _respond(ServiceTicket ticket, bool accepted) async {
+    // Decline -> ask for a reason first. Dismissed sheet = do nothing,
+    // the card stays exactly where it is.
+    String? reason;
+    if (!accepted) {
+      reason = await _askRejectReason(ticket);
+      if (reason == null || !mounted) return;
+    }
+
     // Optimistic update — card moves immediately.
     setState(() {
       _newTickets.removeWhere((t) => t.id == ticket.id);
@@ -147,9 +287,12 @@ class _IncomingTicketsSectionState extends State<IncomingTicketsSection> {
 
     try {
       await TicketService.respondToTicket(
-          ticketId: ticket.id, accepted: accepted);
+        ticketId: ticket.id,
+        accepted: accepted,
+        reason: reason,
+      );
       debugPrint(
-          '🎫 respondToTicket finished for ${ticket.id}, accepted=$accepted');
+          '🎫 respondToTicket finished for ${ticket.id}, accepted=$accepted, reason=$reason');
 
       if (accepted) {
         final isManual = await ManualTicketStore.isManual(ticket.id);
@@ -264,35 +407,35 @@ class _IncomingTicketsSectionState extends State<IncomingTicketsSection> {
       );
     }
 
-// Toggle OFF  -> New requests mattum
-// Toggle ON   -> New requests + In progress
-final showAccepted = widget.isAvailable && _acceptedTickets.isNotEmpty;
+    // Toggle OFF -> New requests only
+    // Toggle ON  -> New requests + In progress
+    final showAccepted = widget.isAvailable && _acceptedTickets.isNotEmpty;
 
-if (_newTickets.isEmpty && !showAccepted) {
-  return _emptyState();
-}
+    if (_newTickets.isEmpty && !showAccepted) {
+      return _emptyState();
+    }
 
-return Column(
-  crossAxisAlignment: CrossAxisAlignment.start,
-  children: [
-    if (_newTickets.isNotEmpty)
-      _ticketList(_newTickets, isInProgress: false),
-    if (showAccepted) ...[
-      const SizedBox(height: 20),
-      Text('In progress',
-          style: TextStyle(
-              color: AppColors.textPrimary,
-              fontSize: 15,
-              fontWeight: FontWeight.w700)),
-      const SizedBox(height: 12),
-      _ticketList(_acceptedTickets, isInProgress: true),
-    ],
-    if (_newTickets.isEmpty) ...[
-      const SizedBox(height: 12),
-      _emptyState(),
-    ],
-  ],
-);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_newTickets.isNotEmpty)
+          _ticketList(_newTickets, isInProgress: false),
+        if (showAccepted) ...[
+          const SizedBox(height: 20),
+          Text('In progress',
+              style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700)),
+          const SizedBox(height: 12),
+          _ticketList(_acceptedTickets, isInProgress: true),
+        ],
+        if (_newTickets.isEmpty) ...[
+          const SizedBox(height: 12),
+          _emptyState(),
+        ],
+      ],
+    );
   }
 
   Widget _ticketList(List<ServiceTicket> list, {required bool isInProgress}) {

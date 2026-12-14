@@ -1,16 +1,17 @@
-
-// ---------------------------------------------------------------------------
-// ADD THIS to lib/constants/api_config.dart (next to customerBillingUrl):
+// lib/my_tickets_screen.dart
 //
-//   static String cancelTicketUrl() => '$baseUrl/cancel-ticket';
+// Customer's ticket list with invoice popup and cancel-with-reason.
+// Cancel goes to the same backend as the provider's decline
+// (rejectServiceTicket) with rejectedBy: 'CUSTOMER'.
 //
-// ---------------------------------------------------------------------------
+// Needs in lib/constants/api_config.dart:
+//   static String get rejectTicketUrl => '$baseUrl/service/reject-ticket';
 
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'constants/api_config.dart';
-import 'theme/app_theme.dart';  // 👈 remove
-import 'services/api_client.dart';         // 👈 add
+import 'theme/app_theme.dart';
+import 'services/api_client.dart';
 
 class MyTicketsScreen extends StatefulWidget {
   final String mobileNumber;
@@ -97,24 +98,31 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
   }
 
   // -----------------------------------------------------------------------
-  // Cancel ticket — calls PUT {baseUrl}/cancel-ticket with a reason.
+  // Cancel ticket — same backend as provider decline (rejectServiceTicket),
+  // with rejectedBy: 'CUSTOMER' and the reason.
   // -----------------------------------------------------------------------
   Future<void> _cancelTicket(String ticketId, String reason) async {
     try {
-      final response = await ApiClient.put(
-  ApiConfig.cancelTicketUrl(),
-  body: {
-    'ticketId': ticketId,
-    'customerMobile': ApiConfig.stripCountryCode(widget.mobileNumber),
-    'reason': reason,
-  },
-);
+      final response = await ApiClient.post(
+        ApiConfig.rejectTicketUrl,
+        body: {
+          'ticketId': ticketId,
+          'rejectedBy': 'CUSTOMER',
+          'customerMobile': ApiConfig.stripCountryCode(widget.mobileNumber),
+          'reason': reason,
+        },
+      );
 
       debugPrint('🚫 Cancel ticket status: ${response.statusCode}');
       debugPrint('🚫 Cancel ticket body: ${response.body}');
 
-      final data = response.statusCode == 200 ? jsonDecode(response.body) : null;
-      final ok = data != null && data['success'] == true;
+      // Backend errors come back as 500 + message, so decode the body
+      // whatever the status code is.
+      Map<String, dynamic>? data;
+      try {
+        data = jsonDecode(response.body) as Map<String, dynamic>;
+      } catch (_) {}
+      final ok = response.statusCode == 200 && data?['success'] == true;
 
       if (!mounted) return;
 
@@ -122,7 +130,8 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
         SnackBar(
           content: Text(ok
               ? 'Ticket cancelled successfully.'
-              : (data?['message']?.toString() ?? 'Could not cancel ticket (${response.statusCode}).')),
+              : (data?['message']?.toString() ??
+                  'Could not cancel ticket (${response.statusCode}).')),
           backgroundColor: ok ? AppColors.success : AppColors.danger,
         ),
       );
@@ -133,7 +142,7 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Network error. Please try again.'),
+          content: const Text('Network error. Please try again.'),
           backgroundColor: AppColors.danger,
         ),
       );
@@ -525,7 +534,7 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
           child: Container(
             decoration: BoxDecoration(
               color: AppColors.cardBg,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
             ),
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
             child: Column(
@@ -941,7 +950,7 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.close_rounded, size: 13, color: AppColors.danger),
-                          SizedBox(width: 4),
+                          const SizedBox(width: 4),
                           Text('Cancel',
                               style: TextStyle(
                                   color: AppColors.danger, fontSize: 12, fontWeight: FontWeight.w700)),

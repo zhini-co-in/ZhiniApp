@@ -4,6 +4,8 @@
 // design as MyTicketsScreen) + appliance services + a "quick book" grid for
 // common service categories. Also lets the customer cancel a still-open
 // ticket with a reason (bottom sheet, quick-reason chips + custom text).
+// Cancel goes to the same backend as the provider's decline
+// (rejectServiceTicket) with rejectedBy: 'CUSTOMER'.
 //
 // Quick book uses the shared HomeServices (same as Home tab).
 // Guest (unregistered) users see the LIGHT palette, registered users the
@@ -71,14 +73,14 @@ class ServiceTabState extends State<ServiceTab> {
   }
 
   // Guest (not registered) -> light palette
- bool get _light => false;
+  bool get _light => false;
 
   double? get _searchLat =>
       _registered ? (_myHome()?.latitude ?? _gpsLat) : _gpsLat;
   double? get _searchLng =>
       _registered ? (_myHome()?.longitude ?? _gpsLng) : _gpsLng;
 
-        // Makes sure coordinates are available; tries GPS on demand (same as HomeTab).
+  // Makes sure coordinates are available; tries GPS on demand (same as HomeTab).
   Future<bool> _ensureLocation() async {
     if (_searchLat != null && _searchLng != null) return true;
     final p = await LocationHelper.current();
@@ -131,7 +133,7 @@ class ServiceTabState extends State<ServiceTab> {
     super.initState();
     _fetchTickets();
     _prefetchQuickBookCounts();
-        LocationHelper.current().then((p) {
+    LocationHelper.current().then((p) {
       if (p == null || !mounted) return;
       setState(() {
         _gpsLat = p.latitude;
@@ -240,12 +242,14 @@ class ServiceTabState extends State<ServiceTab> {
   }
 
   // ---------------------------------------------------------------------
-  // CANCEL TICKET — calls PUT {baseUrl}/cancel-ticket with a reason.
+  // CANCEL TICKET — same backend as provider decline (rejectServiceTicket),
+  // with rejectedBy: 'CUSTOMER' and the reason.
   // ---------------------------------------------------------------------
   Future<void> _cancelTicket(String ticketId, String reason) async {
     try {
-      final response = await ApiClient.put(ApiConfig.cancelTicketUrl(), body: {
+      final response = await ApiClient.post(ApiConfig.rejectTicketUrl, body: {
         'ticketId': ticketId,
+        'rejectedBy': 'CUSTOMER',
         'customerMobile': ApiConfig.stripCountryCode(widget.mobileNumber),
         'reason': reason,
       });
@@ -253,9 +257,13 @@ class ServiceTabState extends State<ServiceTab> {
       debugPrint('🚫 Cancel ticket status: ${response.statusCode}');
       debugPrint('🚫 Cancel ticket body: ${response.body}');
 
-      final data =
-          response.statusCode == 200 ? jsonDecode(response.body) : null;
-      final ok = data != null && data['success'] == true;
+      // Backend errors come back as 500 + message, so decode the body
+      // whatever the status code is.
+      Map<String, dynamic>? data;
+      try {
+        data = jsonDecode(response.body) as Map<String, dynamic>;
+      } catch (_) {}
+      final ok = response.statusCode == 200 && data?['success'] == true;
 
       if (!mounted) return;
 
@@ -971,8 +979,8 @@ class ServiceTabState extends State<ServiceTab> {
               child: _buildHeader(),
             ),
             const SizedBox(height: 12),
-_filterChipsRow(),
-const SizedBox(height: 4),
+            _filterChipsRow(),
+            const SizedBox(height: 4),
             Expanded(
               child: RefreshIndicator(
                 color: spinnerColor,
@@ -1007,24 +1015,28 @@ const SizedBox(height: 4),
                                     : AppText.caption),
                             const SizedBox(height: 40),
                           ] else if (_filteredTickets.isEmpty) ...[
-  const SizedBox(height: 30),
-Column(
-  children: [
-    Icon(Icons.receipt_long_rounded,
-        color: light ? AppColors.lightTextMuted : AppColors.textFaint,
-        size: 36),
-    const SizedBox(height: 12),
-    Text(
-      _tickets.isEmpty
-          ? AppStrings.noTicketsYet
-          : AppStrings.noTicketsMatchFilter,
-      textAlign: TextAlign.center,
-      style: light ? AppText.lightCaption : AppText.faintCaption,
-    ),
-  ],
-),
-  const SizedBox(height: 30),
-] else ...[
+                            const SizedBox(height: 30),
+                            Column(
+                              children: [
+                                Icon(Icons.receipt_long_rounded,
+                                    color: light
+                                        ? AppColors.lightTextMuted
+                                        : AppColors.textFaint,
+                                    size: 36),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _tickets.isEmpty
+                                      ? AppStrings.noTicketsYet
+                                      : AppStrings.noTicketsMatchFilter,
+                                  textAlign: TextAlign.center,
+                                  style: light
+                                      ? AppText.lightCaption
+                                      : AppText.faintCaption,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 30),
+                          ] else ...[
                             ..._filteredTickets.map((t) => Padding(
                                   padding: const EdgeInsets.only(bottom: 12),
                                   child: _ticketCard(t),
@@ -1398,7 +1410,7 @@ Column(
         final count = _quickBookCounts[type];
         final color = cat['color'] as Color;
         return InkWell(
-                    onTap: () async {
+          onTap: () async {
             if (!await _ensureLocation()) {
               _noLocationSnack();
               return;
