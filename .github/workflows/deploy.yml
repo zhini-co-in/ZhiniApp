@@ -70,14 +70,18 @@ jobs:
           BUILD_SEQ=$(printf "%02d" "$COUNT")
 
                     # Build number (version code): YYMMDD + indru ethanavathu build (01, 02...)
-          VERSION_CODE="${TODAY}${BUILD_SEQ}"
+                    # Shared part: YYMMDD + build of the day (01, 02...)
+          BUILD_NUM="${TODAY}${BUILD_SEQ}"
 
-          # Version name: manual input irundha adhu, illa na 1.0.<build number>
+          # Version code: 20 prefix so it is higher than the old 1412202601 on Play
+          VERSION_CODE="20${BUILD_NUM}"
+
+          # Version name: manual input if given, otherwise 1.0.<BUILD_NUM>
           INPUT_VERSION="${{ github.event.inputs.version_name }}"
           if [ -n "$INPUT_VERSION" ]; then
             VERSION_NAME="$INPUT_VERSION"
           else
-            VERSION_NAME="1.0.${VERSION_CODE}"
+            VERSION_NAME="1.0.${BUILD_NUM}"
           fi
 
           echo "Using Version Name: $VERSION_NAME"
