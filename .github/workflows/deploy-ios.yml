@@ -7,7 +7,7 @@ on:
     paths-ignore:
       - '**.md'
       - '.gitignore'
-    workflow_dispatch:
+  workflow_dispatch:
     inputs:
       version_name:
         description: 'App version name (e.g., 1.0.1). If left empty, it is auto-generated as 1.0.<YYMMDD><build number of the day>'
