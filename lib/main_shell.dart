@@ -10,6 +10,7 @@ import 'theme/app_type.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'models/home_model.dart';
 import 'theme/theme_controller.dart';
+import 'update_service.dart';
 
 class MainShell extends StatefulWidget {
   final String mobileNumber;
@@ -63,6 +64,9 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted) UpdateService.checkForUpdate(context);
+  });
     _scanHomeId = widget.homeId;
     _scanAddress = widget.address;
     _scanPincode = widget.pincode;

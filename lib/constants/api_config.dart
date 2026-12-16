@@ -64,5 +64,6 @@ static String customerBillingUrl(String phone, {String? homeId}) {
     static const String deleteAccountUrl = '$baseUrl/product/delete-account';
     static const String appFeedbackUrl = '$baseUrl/product/feedback';
     static String get rejectTicketUrl => '$baseUrl/service/reject-ticket';
+    static String get appUpdateSkipUrl => '$baseUrl/crash/app-updateskip';
 
 }

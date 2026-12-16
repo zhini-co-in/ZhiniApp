@@ -9,7 +9,6 @@ import 'services/log_service.dart'; // Phase 2
 //import 'services/push_service.dart';   // Phase 3
 import 'firebase_options.dart';
 import 'theme/theme_controller.dart';
-import 'update_service.dart';
 import 'theme/app_theme.dart';
 import 'theme/text_scale_controller.dart';
 import 'package:flutter/services.dart';
@@ -58,7 +57,6 @@ void main() async {
   await TextScaleController.init();
 
   runApp(const MyApp());
-  UpdateService.checkForUpdate();
 }
 
 class MyApp extends StatelessWidget {

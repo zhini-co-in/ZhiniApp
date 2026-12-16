@@ -36,6 +36,7 @@ dependencies:
   geocoding: ^3.0.0
   google_fonts: ^6.2.1
   device_info_plus: ^11.2.0
+  package_info_plus: ^8.0.0
   firebase_messaging: ^16.7.0
   firebase_crashlytics: ^5.4.0
   flutter_local_notifications: ^22.3.1

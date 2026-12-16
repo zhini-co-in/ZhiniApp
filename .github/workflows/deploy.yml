@@ -7,14 +7,14 @@ on:
     paths-ignore:
       - '**.md'
       - '.gitignore'
-  workflow_dispatch:
+    workflow_dispatch:
     inputs:
       version_name:
-        description: 'App Version Name (e.g., 1.0.1). Empty-a vittaa automatic-aa 1.0.<today date> varum'
+        description: 'App version name (e.g., 1.0.1). If left empty, it is auto-generated as 1.0.<YYMMDD><build number of the day>'
         required: false
         default: ''
       upload_to_play:
-        description: 'Play Store-ku upload pannanuma? (tick pannaa mattum upload aagum)'
+        description: 'Upload to Play Store? (only uploads when ticked)'
         type: boolean
         required: false
         default: false
@@ -69,16 +69,16 @@ jobs:
           if [ "$COUNT" -gt 99 ]; then COUNT=99; fi
           BUILD_SEQ=$(printf "%02d" "$COUNT")
 
-          # Version name: manual input irundha adhu, illa na 1.0.<date>
+                    # Build number (version code): YYMMDD + indru ethanavathu build (01, 02...)
+          VERSION_CODE="${TODAY}${BUILD_SEQ}"
+
+          # Version name: manual input irundha adhu, illa na 1.0.<build number>
           INPUT_VERSION="${{ github.event.inputs.version_name }}"
           if [ -n "$INPUT_VERSION" ]; then
             VERSION_NAME="$INPUT_VERSION"
           else
-            VERSION_NAME="1.0.${TODAY}"
+            VERSION_NAME="1.0.${VERSION_CODE}"
           fi
-
-          # Build number (version code): YYMMDD + indru ethanavathu build (01, 02...)
-          VERSION_CODE="${TODAY}${BUILD_SEQ}"
 
           echo "Using Version Name: $VERSION_NAME"
           echo "Today's build: $BUILD_SEQ"
