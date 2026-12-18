@@ -180,7 +180,9 @@ class TicketService {
       postedAt: DateTime.tryParse((json['createdAt'] ?? '').toString()) ??
           DateTime.now(),
       status: (json['status'] ?? 'NEW').toString().toUpperCase(),
-      source: (json['source'] ?? 'APP').toString().toUpperCase(),
+            source: (json['source'] ?? 'APP').toString().toUpperCase(),
+      lat: _asNullableDouble(customer['lat'] ?? json['lat']),
+      lng: _asNullableDouble(customer['lng'] ?? json['lng']),
     );
   }
 
@@ -206,6 +208,11 @@ class TicketService {
     if (v is num) return v.toDouble();
     if (v is String) return double.tryParse(v) ?? 0.0;
     return 0.0;
+  }
+    static double? _asNullableDouble(dynamic v) {
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v);
+    return null;
   }
 
   static TicketUrgency _mapUrgency(dynamic value) {

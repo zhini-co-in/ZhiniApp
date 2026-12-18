@@ -6,6 +6,7 @@ import 'services/ticket_service.dart';
 import 'billing_screen.dart';
 import 'utils/whatsapp_share.dart';
 import 'utils/manual_ticket_store.dart';
+import 'utils/map_launcher.dart';
 
 // ===========================================================================
 // LOCAL (UI-ONLY) STAGE MODEL
@@ -32,7 +33,6 @@ enum LocalStage {
 }
 
 class _BackendStatus {
-  static const accepted = 'ACCEPTED';
   static const reached = 'REACHED';
   static const inProgress = 'IN_PROGRESS';
   static const waitingForParts = 'WAITING_FOR_PARTS';
@@ -104,6 +104,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   /// the coarse backend status (since finer detail isn't persisted).
   LocalStage _resumeLocalStageFromBackend(String backendStatus) {
     switch (backendStatus.toUpperCase()) {
+      case _BackendStatus.reached:
+        return LocalStage.reached;
       case _BackendStatus.inProgress:
         return LocalStage.productInProgress;
       case _BackendStatus.waitingForParts:
@@ -215,6 +217,51 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     await shareViaWhatsApp(phone: widget.ticket.customerPhone, message: message);
   }
 
+  // -------------------------------------------------------------------
+  // Google Maps directions
+  // -------------------------------------------------------------------
+  Future<void> _openMap() async {
+    final t = widget.ticket;
+    final destination = (t.lat != null && t.lng != null)
+        ? '${t.lat},${t.lng}'
+        : t.address;
+    debugPrint('🗺️ Directions: lat=${t.lat}, lng=${t.lng} -> $destination');
+
+    bool ok = false;
+    try {
+      ok = await openDirections(destination: destination);
+    } catch (e) {
+      debugPrint('Maps open failed: $e');
+    }
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open Maps')),
+      );
+    }
+  }
+
+  Widget _buildDirectionsButton() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          onPressed: _openMap,
+          style: OutlinedButton.styleFrom(
+            side: BorderSide(color: _accent.withValues(alpha: 0.6)),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12)),
+          ),
+          icon: const Icon(Icons.directions_rounded, color: _accent, size: 18),
+          label: const Text('Get Directions',
+              style: TextStyle(
+                  color: _accent, fontSize: 14, fontWeight: FontWeight.w600)),
+        ),
+      ),
+    );
+  }
+
   /// Date/time picker theme — app la light/dark ku match aagum.
   ThemeData _pickerTheme() {
     final dark = ThemeController.isDark;
@@ -301,7 +348,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
               color: _accent.withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Icon(Icons.build_circle_rounded, color: _accent, size: 22),
+            child: const Icon(Icons.build_circle_rounded,
+                color: _accent, size: 22),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -320,16 +368,6 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                     style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
               ],
             ),
-          ),
-          const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Icon(Icons.location_on_rounded, color: AppColors.textFaint, size: 14),
-              const SizedBox(height: 2),
-              Text('${widget.ticket.distanceKm.toStringAsFixed(1)} km',
-                  style: TextStyle(color: AppColors.textFaint, fontSize: 11)),
-            ],
           ),
         ],
       ),
@@ -409,10 +447,16 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           iconColor: _accent,
           title: 'On your way?',
           subtitle: 'Tap once you\'ve reached the customer\'s location.',
-          child: _primaryButton(
-            'Reached',
-            icon: Icons.location_on_rounded,
-            onTap: () => _goToStage(LocalStage.reached),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildDirectionsButton(),
+              _primaryButton(
+                'Reached',
+                icon: Icons.location_on_rounded,
+                onTap: () => _goToStage(LocalStage.reached),
+              ),
+            ],
           ),
         );
 
@@ -628,7 +672,10 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _iconHeader(
-              icon: icon, iconColor: iconColor, title: title, subtitle: subtitle),
+              icon: icon,
+              iconColor: iconColor,
+              title: title,
+              subtitle: subtitle),
           const SizedBox(height: 28),
           child,
         ],
@@ -780,7 +827,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           backgroundColor: color,
           disabledBackgroundColor: color.withValues(alpha: 0.3),
           padding: const EdgeInsets.symmetric(vertical: 16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           elevation: 0,
         ),
         icon: _updating

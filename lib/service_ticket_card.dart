@@ -28,6 +28,8 @@ class ServiceTicket {
   final DateTime postedAt;
   final String status;
   final String source; // "manual" or "app"
+  final double? lat;
+  final double? lng;
 
   ServiceTicket({
     required this.id,
@@ -42,6 +44,8 @@ class ServiceTicket {
     required this.postedAt,
     this.status = 'NEW',
     this.source = 'app',
+    this.lat,
+    this.lng,
   });
 
   ServiceTicket copyWith({String? status}) {
@@ -58,6 +62,8 @@ class ServiceTicket {
       postedAt: postedAt,
       status: status ?? this.status,
       source: source,
+      lat: lat,
+      lng: lng,
     );
   }
 }
