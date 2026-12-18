@@ -2,7 +2,7 @@ name: mobile_application
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 1.0.28+26121401
+version: 1.0.26121801
 environment:
   sdk: ^3.11.5
 

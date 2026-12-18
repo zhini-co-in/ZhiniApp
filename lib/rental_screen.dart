@@ -3,6 +3,7 @@ import 'theme/app_theme.dart';
 import 'rental_search_screen.dart';
 import 'rental_bookings_screen.dart';
 import 'rental_list_item_screen.dart';
+import 'rental_detail_screen.dart';
 
 class _RentalItem {
   final String name;
@@ -36,6 +37,10 @@ class _RentalScreenState extends State<RentalScreen> {
         Icons.photo_camera_outlined, Color(0xFFE9E6F4)),
     _RentalItem('4-person tent', 350, 4.6, 4.1, true, 'Camping',
         Icons.cabin_outlined, Color(0xFFE6EFDC)),
+        _RentalItem('Folding table', 0, 4.8, 1.1, false, 'Party',
+        Icons.table_restaurant_outlined, Color(0xFFF6E6D6)),
+    _RentalItem('Party speaker', 0, 4.5, 3.2, true, 'Party',
+        Icons.speaker_outlined, Color(0xFFE9E6F4)),
   ];
 
   static const _categories = [
@@ -48,13 +53,15 @@ class _RentalScreenState extends State<RentalScreen> {
   double _radius = 5;
   String? _category;
   String _query = '';
+  int _mode = 2;
 
-  List<_RentalItem> get _filtered => _items.where((i) {
+    List<_RentalItem> get _filtered => _items.where((i) {
         final okDist = i.km <= _radius;
         final okCat = _category == null || i.category == _category;
         final okQ = _query.isEmpty ||
             i.name.toLowerCase().contains(_query.toLowerCase());
-        return okDist && okCat && okQ;
+        final okMode = _mode == 1 ? i.price == 0 : i.price > 0;
+        return okDist && okCat && okQ && okMode;
       }).toList();
 
    @override
@@ -89,7 +96,9 @@ class _RentalScreenState extends State<RentalScreen> {
               const SizedBox(height: 16),
               _searchBox(),
               const SizedBox(height: 18),
-              _radiusSlider(),
+                            _radiusSlider(),
+              const SizedBox(height: 12),
+              _modeTabs(),
               const SizedBox(height: 16),
               _categoryRow(),
               const SizedBox(height: 22),
@@ -128,6 +137,38 @@ class _RentalScreenState extends State<RentalScreen> {
           ),
         ),
       ),
+    );
+  }
+    Widget _modeTabs() {
+    Widget btn(String label, bool on, VoidCallback onTap) {
+      return Expanded(
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(22),
+          child: Container(
+            height: 56,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: on ? AppColors.primary : AppColors.cardBg,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: AppColors.primary, width: 1.4),
+            ),
+            child: Text(label,
+                style: TextStyle(
+                    color: on ? AppColors.onPrimary : AppColors.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800)),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        btn('Free rental', _mode == 1, () => setState(() => _mode = 1)),
+        const SizedBox(width: 14),
+        btn('Paid rental', _mode == 2, () => setState(() => _mode = 2)),
+      ],
     );
   }
 
@@ -318,8 +359,17 @@ class _RentalScreenState extends State<RentalScreen> {
 
   Widget _itemCard(_RentalItem item) {
     return InkWell(
-      onTap: () {
-        // TODO: item detail screen
+            onTap: () {
+        final match = kListings.firstWhere(
+          (l) => l.name
+              .toLowerCase()
+              .contains(item.name.split(' ').last.toLowerCase()),
+          orElse: () => kListings.first,
+        );
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => RentalDetailScreen(item: match)),
+        );
       },
       borderRadius: BorderRadius.circular(22),
       child: Container(
@@ -351,15 +401,21 @@ class _RentalScreenState extends State<RentalScreen> {
                     fontSize: 15,
                     fontWeight: FontWeight.w800)),
             const SizedBox(height: 2),
-            Text.rich(TextSpan(children: [
-              TextSpan(
-                  text: '₹${item.price}',
-                  style: const TextStyle(
-                      color: Color(0xFFC0501F),
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800)),
-              TextSpan(text: ' /day', style: AppText.caption),
-            ])),
+                        item.price == 0
+                ? Text('Free',
+                    style: TextStyle(
+                        color: AppColors.primary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800))
+                : Text.rich(TextSpan(children: [
+                    TextSpan(
+                        text: '₹${item.price}',
+                        style: const TextStyle(
+                            color: Color(0xFFC0501F),
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800)),
+                    TextSpan(text: ' /day', style: AppText.caption),
+                  ])),
             const SizedBox(height: 2),
             Text('★ ${item.rating} · ${item.km} km away',
                 maxLines: 1,

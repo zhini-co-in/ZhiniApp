@@ -13,6 +13,17 @@ class RentalDetailScreen extends StatelessWidget {
       .map((e) => e[0].toUpperCase())
       .take(2)
       .join();
+        IconData get _icon {
+    final n = item.name.toLowerCase();
+    if (n.contains('ladder')) return Icons.stairs_outlined;
+    if (n.contains('canon') || n.contains('camera')) {
+      return Icons.photo_camera_outlined;
+    }
+    if (n.contains('tent')) return Icons.cabin_outlined;
+    if (n.contains('table')) return Icons.table_restaurant_outlined;
+    if (n.contains('speaker')) return Icons.speaker_outlined;
+    return Icons.handyman_outlined;
+  }
 
   Widget _card(Widget child) => Container(
         width: double.infinity,
@@ -63,8 +74,7 @@ class RentalDetailScreen extends StatelessWidget {
                         color: const Color(0xFFF6E6D6),
                         borderRadius: BorderRadius.circular(26),
                       ),
-                      child: const Icon(Icons.handyman_outlined,
-                          size: 90, color: Color(0xFF222222)),
+                      child: Icon(_icon, size: 90, color: const Color(0xFF222222)),
                     ),
                     const SizedBox(height: 18),
                     Text(item.name,
@@ -74,16 +84,16 @@ class RentalDetailScreen extends StatelessWidget {
                             fontWeight: FontWeight.w800)),
                     const SizedBox(height: 6),
                     Text.rich(TextSpan(children: [
-                      TextSpan(
-                          text: '₹${item.price}',
-                          style: const TextStyle(
-                              color: kRentalAccent,
-                              fontSize: 26,
-                              fontWeight: FontWeight.w800)),
-                      TextSpan(
-                          text: ' per day · ₹${item.deposit} refundable deposit',
-                          style: AppText.caption),
-                    ])),
+  TextSpan(
+      text: item.price == 0 ? 'Free' : '₹${item.price}',
+      style: const TextStyle(
+          color: kRentalAccent, fontSize: 26, fontWeight: FontWeight.w800)),
+  TextSpan(
+      text: item.price == 0
+          ? ' to borrow'
+          : ' per day · ₹${item.deposit} refundable deposit',
+      style: AppText.caption),
+])),
                     const SizedBox(height: 4),
                     Text('About ${item.km} km away · Exact address after booking',
                         style: AppText.caption),
@@ -173,9 +183,12 @@ class RentalDetailScreen extends StatelessWidget {
                             style: TextStyle(
                                 color: AppColors.textPrimary, fontSize: 15)),
                         const SizedBox(height: 6),
-                        Text('Late return: ₹${item.price} per extra day.',
-                            style: TextStyle(
-                                color: AppColors.textPrimary, fontSize: 15)),
+                        Text(
+    item.price == 0
+        ? 'Late return: please inform the owner.'
+        : 'Late return: ₹${item.price} per extra day.',
+    style: TextStyle(
+        color: AppColors.textPrimary, fontSize: 15)),
                       ],
                     )),
                   ],

@@ -29,6 +29,12 @@ const kListings = [
   RentalListing('Canon DSLR', 600, 4.8, 25, 2.3, 'Pickup or delivery',
       'Divya P.', 'replies within 1 hour', 5000, 'Handle with care, return with bag.',
       Alignment(0.5, -0.55)),
+        RentalListing('Folding table', 0, 4.8, 9, 1.1, 'Pickup only',
+      'Lakshmi V.', 'replies within 1 hour', 0,
+      'Please return it clean and folded.', Alignment(-0.4, 0.4)),
+  RentalListing('Party speaker', 0, 4.5, 6, 3.2, 'Pickup or delivery',
+      'Ravi T.', 'replies within 2 hours', 0,
+      'Return with the charger and cable.', Alignment(0.4, 0.3)),
 ];
 
 class RentalSearchScreen extends StatefulWidget {
