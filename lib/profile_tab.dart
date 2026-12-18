@@ -41,6 +41,7 @@ import 'warranty_vault_screen.dart';
 import 'services/account_service.dart';
 import 'map_picker_screen.dart';
 import 'utils/home_box_utils.dart';
+import 'verify_identity_screen.dart';
 
 // Optional, backend-fed extras. Leave null/default until you have a real
 // source for them — the UI degrades gracefully either way.
@@ -1214,26 +1215,36 @@ const hasHome = true; // new user-ku kooda full profile
                       const SizedBox(height: 24),
 
 
-                                                                _sectionHeader(AppStrings.myStuff),
-                      const SizedBox(height: 10),
-                      _groupCard([
-                        _accountRow(
-  icon: Icons.verified_user_outlined,
-  iconColor: AppColors.success,
-  title: AppStrings.warrantyVault,
-  subtitle: _warrantyVaultSubtitle(homes),
-  onTap: () => Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (_) => WarrantyVaultScreen(
-        mobileNumber: widget.mobileNumber,
-        name: _displayName,
-        homeId: widget.selectedHomeId,
+                       _sectionHeader(AppStrings.myStuff),
+const SizedBox(height: 10),
+_groupCard([
+  _accountRow(
+    icon: Icons.verified_user_outlined,
+    iconColor: AppColors.success,
+    title: AppStrings.warrantyVault,
+    subtitle: _warrantyVaultSubtitle(homes),
+    onTap: () => Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => WarrantyVaultScreen(
+          mobileNumber: widget.mobileNumber,
+          name: _displayName,
+          homeId: widget.selectedHomeId,
+        ),
       ),
     ),
   ),
-),
-                      ]),
+  _accountRow(
+    icon: Icons.badge_outlined,
+    iconColor: AppColors.primary,
+    title: 'Verify your identity',
+    subtitle: 'Get a verified badge',
+    onTap: () => Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const VerifyIdentityScreen()),
+    ),
+  ),
+]),
                       const SizedBox(height: 24),
 
                                                                   _sectionHeader(AppStrings.rewardsBilling),

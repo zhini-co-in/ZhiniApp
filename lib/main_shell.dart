@@ -11,6 +11,7 @@ import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'models/home_model.dart';
 import 'theme/theme_controller.dart';
 import 'update_service.dart';
+import 'rental_screen.dart';
 
 class MainShell extends StatefulWidget {
   final String mobileNumber;
@@ -38,6 +39,7 @@ class _Slot {
   static const devices = 2;
   static const service = 3;
   static const profile = 4;
+  static const rental = 5;
 }
 
 class _MainShellState extends State<MainShell> {
@@ -207,6 +209,12 @@ class _MainShellState extends State<MainShell> {
       onNameChanged: (newName) => setState(() => _name = newName),
     );
 
+    final rentalTab = RentalScreen(
+  location: tabAddress.isNotEmpty
+      ? tabAddress.split(',').take(2).join(',').trim()
+      : 'Your location',
+);
+
     final scanSlot = _currentIndex == _Slot.scan
         ? ScanTab(
             key: ValueKey('scan_${_scanHomeId}_$_scanAddress'),
@@ -234,12 +242,13 @@ class _MainShellState extends State<MainShell> {
         key: ValueKey('tabs_${ThemeController.isDark}'),
         index: _currentIndex,
         children: [
-          homeTab,
-          scanSlot,
-          devicesTab,
-          serviceTab,
-          profileTab,
-        ],
+  homeTab,
+  scanSlot,
+  devicesTab,
+  serviceTab,
+  profileTab,
+  rentalTab,
+],
       ),
       bottomNavigationBar: KeyedSubtree(
         key: ValueKey('nav_${ThemeController.isDark}'),
@@ -277,19 +286,11 @@ class _MainShellState extends State<MainShell> {
             child: Row(
               children: [
                 _navItem(icon: Icons.home_outlined, label: 'Home', slot: _Slot.home),
-                if (_hasHome)
-                  _navItem(
-                      icon: Icons.devices_other_outlined,
-                      label: 'Devices',
-                      slot: _Slot.devices),
-                _navItem(
-                    icon: Icons.work_outline_rounded,
-                    label: 'Services',
-                    slot: _Slot.service),
-                _navItem(
-                    icon: Icons.person_outline_rounded,
-                    label: 'Profile',
-                    slot: _Slot.profile),
+if (_hasHome)
+  _navItem(icon: Icons.devices_other_outlined, label: 'Devices', slot: _Slot.devices),
+_navItem(icon: Icons.storefront_outlined, label: 'Rental', slot: _Slot.rental),
+_navItem(icon: Icons.work_outline_rounded, label: 'Services', slot: _Slot.service),
+_navItem(icon: Icons.person_outline_rounded, label: 'Profile', slot: _Slot.profile),
               ],
             ),
           ),

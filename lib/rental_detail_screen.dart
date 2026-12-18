@@ -1,0 +1,217 @@
+import 'package:flutter/material.dart';
+import 'theme/app_theme.dart';
+import 'rental_search_screen.dart';
+import 'rental_dates_screen.dart';
+
+class RentalDetailScreen extends StatelessWidget {
+  final RentalListing item;
+  const RentalDetailScreen({super.key, required this.item});
+
+  String get _initials => item.owner
+      .split(' ')
+      .where((e) => e.isNotEmpty)
+      .map((e) => e[0].toUpperCase())
+      .take(2)
+      .join();
+
+  Widget _card(Widget child) => Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: AppColors.cardBg,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: AppColors.borderSubtle),
+        ),
+        child: child,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.scaffoldBg,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 16, 0),
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: Icon(Icons.arrow_back_ios_new_rounded,
+                        color: AppColors.textPrimary, size: 20),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                  Text('Item details',
+                      style: TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800)),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      height: 190,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF6E6D6),
+                        borderRadius: BorderRadius.circular(26),
+                      ),
+                      child: const Icon(Icons.handyman_outlined,
+                          size: 90, color: Color(0xFF222222)),
+                    ),
+                    const SizedBox(height: 18),
+                    Text(item.name,
+                        style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 26,
+                            fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 6),
+                    Text.rich(TextSpan(children: [
+                      TextSpan(
+                          text: '₹${item.price}',
+                          style: const TextStyle(
+                              color: kRentalAccent,
+                              fontSize: 26,
+                              fontWeight: FontWeight.w800)),
+                      TextSpan(
+                          text: ' per day · ₹${item.deposit} refundable deposit',
+                          style: AppText.caption),
+                    ])),
+                    const SizedBox(height: 4),
+                    Text('About ${item.km} km away · Exact address after booking',
+                        style: AppText.caption),
+                    const SizedBox(height: 16),
+                    _card(Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 30,
+                          backgroundColor: AppColors.primary,
+                          child: Text(_initials,
+                              style: TextStyle(
+                                  color: AppColors.onPrimary,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800)),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(item.owner,
+                                        style: TextStyle(
+                                            color: AppColors.textPrimary,
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w800)),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primary,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.shield_outlined,
+                                            size: 13, color: AppColors.onPrimary),
+                                        const SizedBox(width: 4),
+                                        Text('Verified',
+                                            style: TextStyle(
+                                                color: AppColors.onPrimary,
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w700)),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                  '★ ${item.rating} · ${item.rentals} rentals · ${item.replies}',
+                                  style: AppText.caption),
+                            ],
+                          ),
+                        ),
+                      ],
+                    )),
+                    _card(Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Availability',
+                            style: TextStyle(
+                                color: AppColors.textPrimary,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 8),
+                        Text('Free 17–23 December',
+                            style: TextStyle(
+                                color: AppColors.textPrimary, fontSize: 15)),
+                      ],
+                    )),
+                    _card(Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text("Owner's rules",
+                            style: TextStyle(
+                                color: AppColors.textPrimary,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 8),
+                        Text(item.rule,
+                            style: TextStyle(
+                                color: AppColors.textPrimary, fontSize: 15)),
+                        const SizedBox(height: 6),
+                        Text('Late return: ₹${item.price} per extra day.',
+                            style: TextStyle(
+                                color: AppColors.textPrimary, fontSize: 15)),
+                      ],
+                    )),
+                  ],
+                ),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              decoration: BoxDecoration(
+                color: AppColors.scaffoldBg,
+                border: Border(top: BorderSide(color: AppColors.borderSubtle)),
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kRentalAccent,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(28)),
+                  ),
+                  onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => RentalDatesScreen(item: item))),
+                  child: const Text('Choose dates',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
