@@ -209,10 +209,12 @@ class _MainShellState extends State<MainShell> {
       onNameChanged: (newName) => setState(() => _name = newName),
     );
 
-    final rentalTab = RentalScreen(
+final rentalTab = RentalScreen(
   location: tabAddress.isNotEmpty
       ? tabAddress.split(',').take(2).join(',').trim()
       : 'Your location',
+  homeId: _selectedHomeId,
+  mobileNumber: widget.mobileNumber,
 );
 
     final scanSlot = _currentIndex == _Slot.scan

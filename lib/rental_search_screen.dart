@@ -9,8 +9,24 @@ class RentalListing {
   final int price, rentals, deposit;
   final double rating, km;
   final Alignment pin;
+  final List<String> images;
+  final String description, condition, size, category, availableFrom, availableTo;
+  final bool ownerVerified;
+  final int hourlyRate;
+  final double? weightKg;
+
   const RentalListing(this.name, this.price, this.rating, this.rentals, this.km,
-      this.mode, this.owner, this.replies, this.deposit, this.rule, this.pin);
+      this.mode, this.owner, this.replies, this.deposit, this.rule, this.pin,
+      {this.images = const [],
+      this.description = '',
+      this.condition = '',
+      this.size = '',
+      this.category = '',
+      this.availableFrom = '',
+      this.availableTo = '',
+      this.ownerVerified = true,
+      this.hourlyRate = 0,
+      this.weightKg});
 }
 
 const kListings = [

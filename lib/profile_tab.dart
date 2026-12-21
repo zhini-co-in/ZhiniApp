@@ -1040,16 +1040,19 @@ if (!confirm || !mounted) return;
         ? membersRaw.map((e) => Map<String, dynamic>.from(e as Map)).toList()
         : <Map<String, dynamic>>[];
 
-   return {
+      return {
       'id': (h['_id'] ?? h['id'])?.toString(),
       'address': h['address']?.toString() ?? widget.address,
       'pincode': h['pincode']?.toString() ?? widget.pincode,
       'homeName': h['homeName']?.toString(),
-            'latitude': h['latitude'],
+      'latitude': h['latitude'],
       'longitude': h['longitude'],
       'rooms': rooms,
       'roomIds': roomIds,
       'members': members,
+      'addressProofUrl': h['addressProofUrl'],
+      'aadhaarProofUrl': h['aadhaarProofUrl'],
+      'isVerified': h['isVerified'] == true,
     };
   }
 
@@ -1068,6 +1071,16 @@ Future<void> _refreshHomes({String? homeId}) async {
       final rawData = data['data'];
       final List rawHomes = rawData is List ? rawData : [rawData];
       final parsedHomes = rawHomes.map<Map<String, dynamic>>(_parseHome).toList();
+
+            if (parsedHomes.isNotEmpty) {
+        final p = parsedHomes.first;
+        final s = Hive.box('session');
+        await s.put('hasIdProof', (p['aadhaarProofUrl'] ?? '').toString().isNotEmpty);
+        await s.put('hasAddressProof', (p['addressProofUrl'] ?? '').toString().isNotEmpty);
+        await s.put('idProofUrl', (p['aadhaarProofUrl'] ?? '').toString());       // new
+        await s.put('addressProofUrl', (p['addressProofUrl'] ?? '').toString());  // new
+        await s.put('isVerified', p['isVerified'] == true);
+      }
 
       // ---------- SINGLE HOME: replace only that one, in place ----------
       if (homeId != null) {
@@ -1239,10 +1252,22 @@ _groupCard([
     iconColor: AppColors.primary,
     title: 'Verify your identity',
     subtitle: 'Get a verified badge',
-    onTap: () => Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const VerifyIdentityScreen()),
-    ),
+        onTap: () {
+      final allHomes = _homeBox.values.map((h) => h.toMap()).toList();
+      final home = _selectedHome(_registeredHomes(allHomes));
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => VerifyIdentityScreen(
+            mobileNumber: widget.mobileNumber,
+            name: _displayName,
+            address: home?['address']?.toString() ?? widget.address,
+            pincode: home?['pincode']?.toString() ?? widget.pincode,
+            homeName: home?['homeName']?.toString() ?? 'Default Home',
+          ),
+        ),
+      );
+    },
   ),
 ]),
                       const SizedBox(height: 24),

@@ -1,6 +1,6 @@
 class ApiConfig {
-  static const String baseUrl = 'https://zhini.atom8itsolutions.com'; 
-  //static const String baseUrl = 'https://crucial-purifier-canopener.ngrok-free.dev';
+  //static const String baseUrl = 'https://zhini.atom8itsolutions.com'; 
+  static const String baseUrl = 'https://crucial-purifier-canopener.ngrok-free.dev';
   //static const String baseUrl = 'http://192.168.1.12:5000';
 
 
@@ -65,5 +65,8 @@ static String customerBillingUrl(String phone, {String? homeId}) {
     static const String appFeedbackUrl = '$baseUrl/product/feedback';
     static String get rejectTicketUrl => '$baseUrl/service/reject-ticket';
     static String get appUpdateSkipUrl => '$baseUrl/crash/app-updateskip';
+    static String get publishRentalUrl => '$baseUrl/rental/product';
+    static String nearbyRentalUrl(String homeId, int radiusKm) =>
+    '$baseUrl/rental/nearby?homeId=$homeId&radiusKm=$radiusKm';
 
 }
