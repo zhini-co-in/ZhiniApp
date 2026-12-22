@@ -7,6 +7,7 @@ import 'rental_search_screen.dart';
 import 'rental_bookings_screen.dart';
 import 'rental_list_item_screen.dart';
 import 'rental_detail_screen.dart';
+import 'widgets/my_rental_devices.dart';
 
 class _Product {
   final String id, title, category, handoverType, ownerName;
@@ -155,7 +156,10 @@ class _RentalScreenState extends State<RentalScreen> {
                 ),
               ),
             );
-            if (ok == true) _fetch();
+            if (ok == true) {
+  _fetch();
+  rentalItemsChanged.value++;
+}
           },
           child: Icon(Icons.add_rounded, color: AppColors.onPrimary, size: 34),
         ),
@@ -258,7 +262,10 @@ class _RentalScreenState extends State<RentalScreen> {
           borderRadius: BorderRadius.circular(14),
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute(builder: (_) => const RentalBookingsScreen()),
+            MaterialPageRoute(
+  builder: (_) => RentalBookingsScreen(
+      mobileNumber: widget.mobileNumber),
+),
           ),
           child: Container(
             height: 46,
@@ -302,14 +309,15 @@ class _RentalScreenState extends State<RentalScreen> {
     return InkWell(
       borderRadius: BorderRadius.circular(18),
       onTap: () => Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => RentalSearchScreen(
-            initialQuery: '',
-            location: widget.location.split(',').first.trim(),
-          ),
-        ),
-      ),
+  context,
+  MaterialPageRoute(
+    builder: (_) => RentalSearchScreen(
+      homeId: widget.homeId,
+      radiusKm: _radius.round(),
+      location: widget.location.split(',').first.trim(),
+    ),
+  ),
+),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17),
         decoration: BoxDecoration(
@@ -423,7 +431,7 @@ class _RentalScreenState extends State<RentalScreen> {
           0,
           0,
           p.distanceKm,
-          p.delivery ? 'Pickup or delivery' : 'Pickup only',
+          RentalListing.modeLabel(p.handoverType),
           p.ownerName,
           '',
           p.depositAmount,
@@ -503,7 +511,7 @@ class _RentalScreenState extends State<RentalScreen> {
                 style: AppText.caption),
             const SizedBox(height: 4),
             Text(
-                '${p.ownerVerified ? 'Verified · ' : ''}${p.delivery ? 'Delivery' : 'Pickup only'}',
+                '${p.ownerVerified ? 'Verified · ' : ''}${RentalListing.modeLabel(p.handoverType)}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(

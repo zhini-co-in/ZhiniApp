@@ -7,7 +7,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'constants/api_config.dart';
 import 'services/device_id_service.dart';
 import 'theme/app_theme.dart';
-import 'rental_search_screen.dart';
+import 'rental_catalog.dart';
 
 class RentalListItemScreen extends StatefulWidget {
   final String? homeId;
@@ -19,7 +19,6 @@ class RentalListItemScreen extends StatefulWidget {
 }
 
 class _RentalListItemScreenState extends State<RentalListItemScreen> {
-  static const _categories = ['Tools', 'Cameras', 'Camping', 'Party'];
   static const _conditions = ['Like new', 'Good', 'Fair'];
   static const _sizes = ['Small (fits a bag)', 'Medium', 'Large'];
   static const _photoLabels = ['Front', 'Side', 'Parts', 'Serial'];
@@ -30,34 +29,78 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
   final _perDay = TextEditingController();
   final _perHour = TextEditingController();
   final _deposit = TextEditingController();
-    final _description = TextEditingController();
+  final _description = TextEditingController();
 
-  String _category = 'Tools';
+  List<RentalCategory> _cats = [];
+  String _category = '';
   String _condition = 'Like new';
   String _size = 'Small (fits a bag)';
   DateTime _from = DateTime.now();
   DateTime _to = DateTime.now().add(const Duration(days: 7));
-  bool _pickup = true; // true = SELF_PICKUP, false = THIRD_PARTY_DELIVERY
+  // Onnu illa rendum select pannalam
+  final Set<String> _handover = {'SELF_PICKUP'};
   final List<XFile?> _photos = [null, null, null, null];
   bool _saving = false;
 
+  // Rendum select pannirundha 'BOTH'
+  String get _handoverType =>
+      _handover.length == 2 ? 'BOTH' : _handover.first;
+
+  void _toggleHandover(String value) => setState(() {
+        if (!_handover.contains(value)) {
+          _handover.add(value);
+        } else if (_handover.length > 1) {
+          _handover.remove(value); // oru option aavadhu irukkanum
+        }
+      });
+
+  @override
+  void initState() {
+    super.initState();
+    RentalCatalogService.load().then((list) {
+      if (!mounted) return;
+      setState(() {
+        _cats = list;
+        if (list.isNotEmpty && _category.isEmpty) _category = list.first.name;
+      });
+    });
+  }
+
   @override
   void dispose() {
-        for (final c in [_title, _weight, _perDay, _perHour, _deposit, _description]) {
+    for (final c in [_title, _weight, _perDay, _perHour, _deposit, _description]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  bool get _hasPhoto => _photos.any((p) => p != null);
   bool get _canSubmit =>
       _title.text.trim().isNotEmpty &&
+      _category.isNotEmpty &&
       _perDay.text.trim().isNotEmpty &&
-      _hasPhoto &&
+      _photos.any((p) => p != null) &&
       !_saving;
 
   String _fmt(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+  void _snack(String m) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
+  Future<void> _pickProduct() async {
+    FocusScope.of(context).unfocus();
+    final p = await Navigator.push<PickedProduct>(
+      context,
+      MaterialPageRoute(
+          builder: (_) =>
+              ProductPickerScreen(categories: _cats, initial: _title.text)),
+    );
+    if (p == null || !mounted) return;
+    setState(() {
+      _title.text = p.title;
+      _category = p.category;
+    });
+  }
 
   Future<void> _pickDate(bool isFrom) async {
     final picked = await showDatePicker(
@@ -81,7 +124,7 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
   void _pickPhoto(int i) {
     Future<void> pick(ImageSource src) async {
       final f = await _picker.pickImage(
-          source: src, imageQuality: 80, maxWidth: 1600);
+          source: src, imageQuality: 50, maxWidth: 1000);
       if (f != null && mounted) setState(() => _photos[i] = f);
     }
 
@@ -89,61 +132,38 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
       context: context,
       backgroundColor: AppColors.cardBg,
       shape: AppDecor.sheetShape,
-      builder: (sc) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+      builder: (sc) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${_photoLabels[i]} photo', style: AppText.dialogTitle),
-            const SizedBox(height: 14),
             _srcTile(Icons.photo_camera_outlined, 'Take a photo', () {
               Navigator.pop(sc);
               pick(ImageSource.camera);
             }),
-            const SizedBox(height: 10),
             _srcTile(Icons.photo_library_outlined, 'Upload from gallery', () {
               Navigator.pop(sc);
               pick(ImageSource.gallery);
             }),
-            if (_photos[i] != null) ...[
-              const SizedBox(height: 10),
+            if (_photos[i] != null)
               _srcTile(Icons.delete_outline, 'Remove', () {
                 Navigator.pop(sc);
                 setState(() => _photos[i] = null);
               }),
-            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _srcTile(IconData icon, String t, VoidCallback onTap) => InkWell(
+  Widget _srcTile(IconData icon, String t, VoidCallback onTap) => ListTile(
+        leading: Icon(icon, color: AppColors.primary),
+        title: Text(t, style: TextStyle(color: AppColors.textPrimary)),
         onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.borderMuted),
-          ),
-          child: Row(children: [
-            Icon(icon, color: AppColors.primary),
-            const SizedBox(width: 12),
-            Text(t,
-                style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600)),
-          ]),
-        ),
       );
 
   Future<void> _submit() async {
     if (widget.homeId == null || widget.homeId!.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Please add your home first')));
+      _snack('Please add your home first');
       return;
     }
     setState(() => _saving = true);
@@ -151,15 +171,16 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
       final token = await FirebaseAuth.instance.currentUser?.getIdToken();
       final deviceId = await DeviceIdService.getDeviceId();
       if (token == null) throw 'Please sign in again';
+      final mobile = ApiConfig.stripCountryCode(widget.ownerMobile);
 
       final req = http.MultipartRequest(
           'POST', Uri.parse(ApiConfig.publishRentalUrl));
       req.headers['Authorization'] = 'Bearer $token';
       req.headers['x-device-id'] = deviceId;
-      req.headers['x-user-phone'] = ApiConfig.stripCountryCode(widget.ownerMobile);
+      req.headers['x-user-phone'] = mobile;
       req.fields.addAll({
         'homeId': widget.homeId!,
-        'ownerMobile': ApiConfig.stripCountryCode(widget.ownerMobile),
+        'ownerMobile': mobile,
         'title': _title.text.trim(),
         'category': _category,
         'condition': _condition,
@@ -168,9 +189,9 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
         'dailyRate': _perDay.text.trim(),
         'hourlyRate': _perHour.text.trim(),
         'depositAmount': _deposit.text.trim(),
-        'availableFrom': _from.toIso8601String(),
-        'availableTo': _to.toIso8601String(),
-        'handoverType': _pickup ? 'SELF_PICKUP' : 'THIRD_PARTY_DELIVERY',
+        'availableFrom': _from.toIso8601String().substring(0, 10),
+        'availableTo': _to.toIso8601String().substring(0, 10),
+        'handoverType': _handoverType,
         'description': _description.text.trim(),
       });
       for (final p in _photos) {
@@ -179,32 +200,23 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
         }
       }
 
-            debugPrint('➡️ POST ${req.url}');
-      debugPrint(
-          '➡️ headers: ${req.headers.map((k, v) => MapEntry(k, k.toLowerCase() == "authorization" ? "${v.substring(0, 20)}..." : v))}');
-      debugPrint('➡️ fields: ${req.fields}');
-      debugPrint(
-          '➡️ files: ${req.files.map((f) => "${f.field}:${f.length}b").toList()}');
-
+      debugPrint('➡️ POST ${req.url} ${req.fields}');
       final streamed = await req.send().timeout(const Duration(seconds: 60));
       final res = await http.Response.fromStream(streamed);
-
-      debugPrint('⬅️ STATUS ${res.statusCode}');
-      debugPrint('⬅️ BODY ${res.body}');
+      debugPrint('⬅️ ${res.statusCode} ${res.body}');
 
       final data = jsonDecode(res.body);
       if (!mounted) return;
       if ((res.statusCode == 200 || res.statusCode == 201) &&
           data['success'] == true) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Item listed')));
+        _snack('Item listed');
         Navigator.pop(context, true);
       } else {
-        throw data['message'] ?? 'Could not list item';
+        throw data['message'] ?? data['error'] ?? 'Could not list item';
       }
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      debugPrint('❌ list item error: $e');
+      if (mounted) _snack('$e');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -214,165 +226,191 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.scaffoldBg,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 16, 0),
-              child: Row(children: [
-                IconButton(
-                  icon: Icon(Icons.arrow_back_ios_new_rounded,
-                      color: AppColors.textPrimary, size: 18),
-                  onPressed: () => Navigator.pop(context),
-                ),
-                Text('List an item',
-                    style: TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800)),
-              ]),
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-  padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      for (int i = 0; i < 4; i++) ...[
-                        if (i != 0) const SizedBox(width: 8),
-                        Expanded(child: _photoTile(i)),
-                      ],
-                    ]),
-                    const SizedBox(height: 8),
-                    _col('Title', _field(_title, 'e.g. Bosch impact drill')),
-                    const SizedBox(height: 8),
-                    _col('Description',
-                        _field(_description,
-                            'Condition, accessories, usage notes...',
-                            lines: 3)),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      Expanded(
-                          child: _col('Category',
-                              _drop(_categories, _category, (v) => _category = v))),
-                      const SizedBox(width: 10),
-                      Expanded(
-                          child: _col('Condition',
-                              _drop(_conditions, _condition, (v) => _condition = v))),
-                    ]),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      Expanded(
-                          child: _col('Size', _drop(_sizes, _size, (v) => _size = v))),
-                      const SizedBox(width: 10),
-                      Expanded(
-                          child: _col('Weight (kg)',
-                              _field(_weight, '2', number: true))),
-                    ]),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      Expanded(
-                          child: _col('₹ per day',
-                              _field(_perDay, '150', number: true))),
-                      const SizedBox(width: 8),
-                      Expanded(
-                          child: _col('₹ per hour',
-                              _field(_perHour, '30', number: true))),
-                      const SizedBox(width: 8),
-                      Expanded(
-                          child: _col('Deposit ₹',
-                              _field(_deposit, '1000', number: true))),
-                    ]),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      Expanded(
-                          child: _col('Available from',
-                              _dateBox(_from, () => _pickDate(true)))),
-                      const SizedBox(width: 10),
-                      Expanded(
-                          child: _col('Available to',
-                              _dateBox(_to, () => _pickDate(false)))),
-                    ]),
-                    const SizedBox(height: 8),
-                    _label('How can renters get it?'),
-                    Row(children: [
-                      Expanded(
-                          child: _choice('Self pickup', _pickup,
-                              () => setState(() => _pickup = true))),
-                      const SizedBox(width: 10),
-                      Expanded(
-                          child: _choice('Third Party Delivery', !_pickup,
-                              () => setState(() => _pickup = false))),
-                    ]),
-                  ],
-                ),
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: AppColors.borderSubtle)),
-              ),
-              child: SizedBox(
-                width: double.infinity,
-                height: 46,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    disabledBackgroundColor:
-                        AppColors.primary.withValues(alpha: 0.35),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(23)),
+      appBar: AppBar(
+        backgroundColor: AppColors.scaffoldBg,
+        foregroundColor: AppColors.textPrimary,
+        elevation: 0,
+        title: Text('List an item',
+            style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w800)),
+      ),
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => FocusScope.of(context).unfocus(),
+        child: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(children: [
+                        for (int i = 0; i < 4; i++) ...[
+                          if (i != 0) const SizedBox(width: 8),
+                          Expanded(child: _photoTile(i)),
+                        ],
+                      ]),
+                      const SizedBox(height: 8),
+                      _col('Title', _titleBox()),
+                      const SizedBox(height: 8),
+                      _col(
+                          'Description',
+                          _field(_description,
+                              'Condition, accessories, usage notes...',
+                              lines: 3)),
+                      const SizedBox(height: 8),
+                      _pair(
+                        _col(
+                            'Category',
+                            _cats.isEmpty
+                                ? Container(height: 42, decoration: _deco)
+                                : _drop(_cats.map((c) => c.name).toList(),
+                                    _category, (v) => _category = v)),
+                        _col(
+                            'Condition',
+                            _drop(_conditions, _condition,
+                                (v) => _condition = v)),
+                      ),
+                      const SizedBox(height: 8),
+                      _pair(
+                        _col('Size', _drop(_sizes, _size, (v) => _size = v)),
+                        _col('Weight (kg)',
+                            _field(_weight, '2', number: true)),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(children: [
+                        Expanded(
+                            child: _col('₹ per day',
+                                _field(_perDay, '150', number: true))),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: _col('₹ per hour',
+                                _field(_perHour, '30', number: true))),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: _col('Deposit ₹',
+                                _field(_deposit, '1000', number: true))),
+                      ]),
+                      const SizedBox(height: 8),
+                      _pair(
+                        _col('Available from',
+                            _dateBox(_from, () => _pickDate(true))),
+                        _col('Available to',
+                            _dateBox(_to, () => _pickDate(false))),
+                      ),
+                      const SizedBox(height: 8),
+                      _label('How can renters get it? (select one or both)'),
+                      _pair(
+                        _choice(
+                            'Self pickup',
+                            _handover.contains('SELF_PICKUP'),
+                            () => _toggleHandover('SELF_PICKUP')),
+                        _choice(
+                            'Third Party Delivery',
+                            _handover.contains('THIRD_PARTY_DELIVERY'),
+                            () => _toggleHandover('THIRD_PARTY_DELIVERY')),
+                      ),
+                    ],
                   ),
-                  onPressed: _canSubmit ? _submit : null,
-                  child: _saving
-                      ? SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                              color: AppColors.onPrimary, strokeWidth: 2))
-                      : Text('List item',
-                          style: TextStyle(
-                              color: AppColors.onPrimary,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800)),
                 ),
               ),
-            ),
-          ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      disabledBackgroundColor:
+                          AppColors.primary.withValues(alpha: 0.35),
+                    ),
+                    onPressed: _canSubmit ? _submit : null,
+                    child: _saving
+                        ? SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                                color: AppColors.onPrimary, strokeWidth: 2))
+                        : Text('List item',
+                            style: TextStyle(
+                                color: AppColors.onPrimary,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800)),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
+
+  Widget _titleBox() => InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: _pickProduct,
+        child: Container(
+          height: 42,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: _deco,
+          child: Row(children: [
+            Expanded(
+              child: Text(
+                  _title.text.isEmpty
+                      ? 'Search what you want to rent'
+                      : _title.text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      color: _title.text.isEmpty
+                          ? AppColors.textFaint
+                          : AppColors.textPrimary,
+                      fontSize: 14)),
+            ),
+            Icon(Icons.search_rounded, size: 18, color: AppColors.textMuted),
+          ]),
+        ),
+      );
 
   Widget _photoTile(int i) {
     final f = _photos[i];
     return InkWell(
       borderRadius: BorderRadius.circular(14),
       onTap: _saving ? null : () => _pickPhoto(i),
-      child: CustomPaint(
-        painter: _DashedBox(AppColors.primary),
-        child: SizedBox(
-          height: 62,
-          child: f != null
-              ? ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: Image.file(File(f.path),
-                      fit: BoxFit.cover, width: double.infinity),
-                )
-              : Center(
-                  child: Text('+ ${_photoLabels[i]}',
-                      style: TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800)),
-                ),
+      child: Container(
+        height: 62,
+        clipBehavior: Clip.antiAlias,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.primary, width: 1.5),
         ),
+        child: f != null
+            ? Image.file(File(f.path),
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity)
+            : Text('+ ${_photoLabels[i]}',
+                style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800)),
       ),
     );
   }
+
+  Widget _pair(Widget a, Widget b) => Row(children: [
+        Expanded(child: a),
+        const SizedBox(width: 10),
+        Expanded(child: b),
+      ]);
 
   Widget _label(String t) => Padding(
         padding: const EdgeInsets.only(bottom: 4),
@@ -429,12 +467,10 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
       decoration: _deco,
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
-          value: value,
+          value: items.contains(value) ? value : null,
           isExpanded: true,
           isDense: true,
           dropdownColor: AppColors.cardBg,
-          icon: Icon(Icons.keyboard_arrow_down_rounded,
-              color: AppColors.textPrimary, size: 20),
           style: TextStyle(color: AppColors.textPrimary, fontSize: 14),
           items: [
             for (final i in items)
@@ -487,29 +523,4 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
                   fontWeight: FontWeight.w800)),
         ),
       );
-}
-
-class _DashedBox extends CustomPainter {
-  final Color color;
-  _DashedBox(this.color);
-
-  @override
-  void paint(Canvas c, Size s) {
-    final rr =
-        RRect.fromRectAndRadius(Offset.zero & s, const Radius.circular(14));
-    final p = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.8;
-    for (final m in (Path()..addRRect(rr)).computeMetrics()) {
-      double d = 0;
-      while (d < m.length) {
-        c.drawPath(m.extractPath(d, d + 6), p);
-        d += 10;
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DashedBox o) => o.color != color;
 }

@@ -17,6 +17,7 @@ import 'theme/app_theme.dart';
 import 'utils/devices_filter_bus.dart';
 import 'widgets/device_details_sheet.dart';
 import 'services/location_helper.dart';
+import 'widgets/my_rental_devices.dart';
 
 class DevicesTab extends StatefulWidget {
   final String mobileNumber;
@@ -371,6 +372,11 @@ class _DevicesTabState extends State<DevicesTab> {
             : (_advancedActive
                 ? _buildFilteredView(allDevices, filtered)
                 : _buildDashboard(allDevices)),
+                if (!_searchActive && !_advancedActive)
+  MyRentalDevices(
+    mobileNumber: widget.mobileNumber,
+    homeId: _currentHomeIdCache,
+  ),
       ],
     ),
   ),

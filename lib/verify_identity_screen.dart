@@ -8,6 +8,7 @@ import 'constants/api_config.dart';
 import 'services/device_id_service.dart';
 import 'theme/app_theme.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
+import 'package:http_parser/http_parser.dart';
 
 class VerifyIdentityScreen extends StatefulWidget {
   final String mobileNumber, name, address, pincode, homeName;
@@ -120,6 +121,14 @@ bool _addressUploaded = Hive.box('session').get('hasAddressProof', defaultValue:
       ),
     );
   }
+    Future<http.MultipartFile> _imagePart(String field, XFile f) {
+    final isPng = f.path.toLowerCase().endsWith('.png');
+    return http.MultipartFile.fromPath(
+      field,
+      f.path,
+      contentType: MediaType('image', isPng ? 'png' : 'jpeg'),
+    );
+  }
 
   Future<void> _submit() async {
     setState(() => _uploading = true);
@@ -145,13 +154,11 @@ bool _addressUploaded = Hive.box('session').get('hasAddressProof', defaultValue:
           }
         }),
       });
-            if (_idFile != null) {
-        req.files.add(
-            await http.MultipartFile.fromPath('aadhaarProof', _idFile!.path));
+                 if (_idFile != null) {
+        req.files.add(await _imagePart('aadhaarProof', _idFile!));
       }
       if (_addressFile != null) {
-        req.files.add(await http.MultipartFile.fromPath(
-            'addressProof', _addressFile!.path));
+        req.files.add(await _imagePart('addressProof', _addressFile!));
       }
 
       final res = await http.Response.fromStream(await req.send());
@@ -168,8 +175,15 @@ bool _addressUploaded = Hive.box('session').get('hasAddressProof', defaultValue:
         ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Submitted for verification')));
         Navigator.pop(context, data['data']?['isVerified'] == true);
+            } else if (res.statusCode == 400 &&
+          (data['message'] ?? '').toString().toLowerCase().contains('aadhaar')) {
+        setState(() {
+          _uploading = false;
+          _idFile = null; // thappana photo-va remove pannum
+        });
+        _showAadhaarError();
       } else {
-        throw data['message'] ?? 'Upload failed';
+        throw data['message'] ?? data['error'] ?? 'Upload failed';
       }
     } catch (e) {
       if (!mounted) return;
@@ -178,6 +192,41 @@ bool _addressUploaded = Hive.box('session').get('hasAddressProof', defaultValue:
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
+  }
+    void _showAadhaarError() {
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.cardBg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        icon: Icon(Icons.error_outline_rounded,
+            color: AppColors.danger, size: 40),
+        title: Text('Invalid Aadhaar photo',
+            textAlign: TextAlign.center, style: AppText.dialogTitle),
+        content: Text(
+          'This is not a valid or readable Aadhaar card. '
+          'Please upload a clear photo of the front side of your Aadhaar card.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: AppColors.textPrimary, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text('Cancel',
+                style: TextStyle(color: AppColors.textMuted)),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              _pickSource((f) => _idFile = f);
+            },
+            child: Text('Upload again',
+                style: TextStyle(
+                    color: AppColors.primary, fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _sourceTile({
@@ -351,7 +400,7 @@ bool _addressUploaded = Hive.box('session').get('hasAddressProof', defaultValue:
                     const SizedBox(height: 14),
                                                             _stepCard(
                       number: 1,
-                      title: 'Government ID',
+                      title: 'Aadhaar ID',
                       subtitle: _idUploaded && _idFile == null
                           ? 'Uploaded'
                           : 'Photo of your ID',

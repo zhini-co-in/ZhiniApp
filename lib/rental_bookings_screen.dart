@@ -16,6 +16,7 @@ class RentalBookingsScreen extends StatefulWidget {
   final String subtitle;
   final String owner; // e.g. "Priya N."
   final bool startOnRequests;
+  final String mobileNumber;
 
   const RentalBookingsScreen({
     super.key,
@@ -23,6 +24,8 @@ class RentalBookingsScreen extends StatefulWidget {
     this.subtitle = '19 Dec · 10:00 to 13:00 · Owner Priya N.',
     this.owner = 'Priya N.',
     this.startOnRequests = false,
+    this.mobileNumber = '',
+    
   });
 
   @override
@@ -97,20 +100,27 @@ class _RentalBookingsScreenState extends State<RentalBookingsScreen> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                      child: _toggle('My rentals', _myRentals,
-                          () => setState(() => _myRentals = true))),
-                  const SizedBox(width: 14),
-                  Expanded(
-                      child: _toggle('Requests', !_myRentals,
-                          () => setState(() => _myRentals = false))),
-                ],
-              ),
-            ),
-            Expanded(child: _myRentals ? _rentalsTab() : _requestsTab()),
+  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+  child: Row(
+    children: [
+      Expanded(
+          child: _toggle('My rentals', _myRentals,
+              () => setState(() => _myRentals = true))),
+      const SizedBox(width: 14),
+      Expanded(
+          child: _toggle('Requests', !_myRentals,
+              () => setState(() => _myRentals = false))),
+    ],
+  ),
+),
+Expanded(
+  child: !_myRentals
+      ? _requestsTab()
+      : widget.mobileNumber.isEmpty
+          ? _rentalsTab()
+          : Center(
+              child: Text('No rentals yet', style: AppText.caption)),
+)
           ],
         ),
       ),
