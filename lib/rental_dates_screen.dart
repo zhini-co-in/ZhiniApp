@@ -23,7 +23,7 @@ class _RentalDatesScreenState extends State<RentalDatesScreen> {
   int _hourIdx = 0;
   int _dur = 2;
 
-  int get _hourRate => (widget.item.price / 6).round();
+    num get _hourRate => widget.item.hourlyRate;
 
   void _tapDay(int d) {
     if (d < _availFrom || d > _availTo) return;
@@ -55,20 +55,22 @@ class _RentalDatesScreenState extends State<RentalDatesScreen> {
     final e = _end ?? _start;
     final days = (s == null) ? 0 : (e! - s + 1);
 
-    String when = '—';
+     String when = '—';
     String calcLabel = '';
-    int total = 0;
+    num rent = 0;
     if (s != null) {
       if (_daily) {
         when = days == 1 ? '$s Dec' : '$s–$e Dec';
         calcLabel = '₹${item.price} × $days ${days == 1 ? 'day' : 'days'}';
-        total = item.price * days;
+        rent = item.price * days;
       } else {
         when = '$s Dec, ${_hours[_hourIdx]}';
         calcLabel = '₹$_hourRate × $_dur hr';
-        total = _hourRate * _dur;
+        rent = _hourRate * _dur;
       }
     }
+    final safetyFee = (rent * 15).round() / 100;
+    final total = rent + safetyFee + item.deposit;
 
     return Scaffold(
       backgroundColor: AppColors.scaffoldBg,
@@ -157,13 +159,19 @@ class _RentalDatesScreenState extends State<RentalDatesScreen> {
                       ),
                       child: Column(
                         children: [
-                          _sumRow('When', when),
-                          if (s != null) ...[
+                                                    if (s != null) ...[
                             const SizedBox(height: 10),
-                            _sumRow(calcLabel, '₹$total'),
+                            _sumRow(calcLabel, '₹$rent'),
+                            const SizedBox(height: 10),
+                            _sumRow('Safety fee (15%)',
+                                '₹${safetyFee.toStringAsFixed(2)}'),
                           ],
                           const SizedBox(height: 10),
                           _sumRow('Refundable deposit', '₹${item.deposit}'),
+                          if (s != null) ...[
+                            const Divider(height: 24),
+                            _sumRow('Total', '₹${total.toStringAsFixed(2)}'),
+                          ],
                         ],
                       ),
                     ),
@@ -187,7 +195,7 @@ class _RentalDatesScreenState extends State<RentalDatesScreen> {
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(28)),
                   ),
-                  onPressed: s == null
+                                    onPressed: s == null || (!_daily && _hourRate <= 0)
     ? null
     : () => Navigator.push(
           context,

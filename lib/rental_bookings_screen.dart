@@ -1,31 +1,27 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:firebase_auth/firebase_auth.dart';
+import 'constants/api_config.dart';
+import 'services/api_client.dart';
+import 'services/device_id_service.dart';
 import 'theme/app_theme.dart';
-import 'rental_search_screen.dart';
-import 'rental_handover_screen.dart';
-
-class _Req {
-  final String initials, name, item, meta, earn;
-  final double rating;
-  final int rentals;
-  const _Req(this.initials, this.name, this.rating, this.rentals, this.item,
-      this.meta, this.earn);
-}
 
 class RentalBookingsScreen extends StatefulWidget {
+  // Vera screens pass pannudhu, so constructor appadiye irukku
   final String itemName;
   final String subtitle;
-  final String owner; // e.g. "Priya N."
+  final String owner;
   final bool startOnRequests;
   final String mobileNumber;
 
   const RentalBookingsScreen({
     super.key,
-    this.itemName = 'Bosch impact drill',
-    this.subtitle = '19 Dec · 10:00 to 13:00 · Owner Priya N.',
-    this.owner = 'Priya N.',
+    this.itemName = '',
+    this.subtitle = '',
+    this.owner = '',
     this.startOnRequests = false,
     this.mobileNumber = '',
-    
   });
 
   @override
@@ -33,48 +29,147 @@ class RentalBookingsScreen extends StatefulWidget {
 }
 
 class _RentalBookingsScreenState extends State<RentalBookingsScreen> {
-  static const _steps = [
-    ('Request sent', 'Today'),
-    ('Accepted by owner', 'Pickup address shared'),
-    ('Handover', '19 Dec, 10:00'),
-    ('Rental in progress', 'Until 13:00'),
-    ('Returned', '19 Dec, 13:00'),
-    ('Deposit refunded', 'After owner confirms'),
-  ];
-
   late bool _myRentals = !widget.startOnRequests;
-  int _status = 0; // last completed step index
-  bool _declined = false;
 
-  final List<_Req> _requests = [
-    const _Req('AK', 'Arun K.', 4.8, 12, 'Cordless vacuum',
-        '20 Dec · 2 days · Self pickup', '₹400'),
-    const _Req('MS', 'Meena S.', 4.6, 5, '6 ft ladder',
-        '21 Dec · 3 hours · Third Party Delivery', '₹60'),
-  ];
+  List<Map<String, dynamic>> _rentals = [];
+  List<Map<String, dynamic>> _requests = [];
+  bool _rentalsLoading = true;
+  bool _requestsLoading = true;
+  String? _rentalsError;
+  String? _requestsError;
+  String? _busyId;
 
-  String get _ownerFirst => widget.owner.split(' ').first;
+  String get _mobile => ApiConfig.stripCountryCode(widget.mobileNumber.isNotEmpty
+      ? widget.mobileNumber
+      : FirebaseAuth.instance.currentUser?.phoneNumber ?? '');
 
-  (String, String) get _banner {
-    if (_declined) {
-      return ('$_ownerFirst declined', 'You were not charged. Your payment is refunded.');
-    }
-    switch (_status) {
-      case 0:
-        return ('Waiting for $_ownerFirst', 'Usually replies within 1 hour.');
-      case 1:
-        return ('Accepted by $_ownerFirst', 'Pickup address has been shared.');
-      case 2:
-        return ('Handover', 'Share the pickup OTP with the owner.');
-      case 3:
-        return ('Rental in progress', 'Share the return OTP when you return it.');
-      case 4:
-        return ('Returned', 'Owner is checking the condition.');
-      default:
-        return ('Deposit refunded', 'Thanks for renting with us.');
-    }
+  @override
+  void initState() {
+    super.initState();
+    _fetchRentals();
+    _fetchRequests();
   }
 
+  // ---------------- API ----------------
+  Future<List<Map<String, dynamic>>> _load(String url) async {
+    final res = await ApiClient.get(url);
+    final data = jsonDecode(res.body);
+    if (res.statusCode != 200 || data['success'] != true) {
+      throw '${data['message'] ?? 'Could not load'}';
+    }
+    return (data['data'] as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
+  Future<void> _fetchRentals() async {
+    String? error;
+    try {
+      _rentals = await _load(ApiConfig.renterBookingsUrl(_mobile));
+    } catch (e) {
+      debugPrint('❌ rentals error: $e');
+      error = 'Could not load rentals. Pull to retry.';
+    }
+    if (!mounted) return;
+    setState(() {
+      _rentalsError = error;
+      _rentalsLoading = false;
+    });
+  }
+
+  Future<void> _fetchRequests() async {
+    String? error;
+    try {
+      _requests = (await _load(ApiConfig.ownerBookingsUrl(_mobile)))
+          .where((r) => const ['AWAITING_OWNER', 'ACCEPTED', 'ACTIVE_RENTAL']
+              .contains(r['status']))
+          .toList();
+    } catch (e) {
+      debugPrint('❌ requests error: $e');
+      error = 'Could not load requests. Pull to retry.';
+    }
+    if (!mounted) return;
+    setState(() {
+      _requestsError = error;
+      _requestsLoading = false;
+    });
+  }
+
+  Future<void> _post(String id, String url, Map<String, dynamic> body) async {
+    setState(() => _busyId = id);
+    String message;
+    try {
+      final token = await FirebaseAuth.instance.currentUser?.getIdToken();
+      final res = await http
+          .post(
+            Uri.parse(url),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'x-device-id': await DeviceIdService.getDeviceId(),
+              'x-user-phone': _mobile,
+            },
+            body: jsonEncode({...body, 'ownerMobile': _mobile}),
+          )
+          .timeout(const Duration(seconds: 60));
+      final data = jsonDecode(res.body);
+      message = '${data['message'] ?? data['data']?['message'] ?? 'Done'}';
+    } catch (e) {
+      debugPrint('❌ booking update error: $e');
+      message = 'Network error. List refresh panni paarunga.';
+    }
+    if (!mounted) return;
+    setState(() => _busyId = null);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+    await _fetchRequests();
+  }
+
+  Future<void> _respond(String id, String action) =>
+      _post(id, ApiConfig.respondBookingUrl(id), {'action': action});
+
+  // Kudukkum bodhu pickup, vaangum bodhu return
+  Future<void> _verifyOtp(String id, bool isReturn) async {
+    var otp = '';
+    var upi = '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(isReturn ? 'Item vaangum bodhu' : 'Item kudukkum bodhu'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+            keyboardType: TextInputType.number,
+            onChanged: (v) => otp = v.trim(),
+            decoration: const InputDecoration(labelText: 'Renter sonna OTP'),
+          ),
+          if (isReturn)
+            TextField(
+              onChanged: (v) => upi = v.trim(),
+              decoration: const InputDecoration(labelText: 'Unga UPI ID'),
+            ),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Verify')),
+        ],
+      ),
+    );
+    if (ok != true || otp.isEmpty || !mounted) return;
+
+    await _post(
+      id,
+      isReturn
+          ? ApiConfig.verifyReturnUrl(id)
+          : ApiConfig.verifyPickupUrl(id),
+      {'otp': otp, if (upi.isNotEmpty) 'ownerUpiId': upi},
+    );
+  }
+
+  // ---------------- UI ----------------
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -100,380 +195,152 @@ class _RentalBookingsScreenState extends State<RentalBookingsScreen> {
               ),
             ),
             Padding(
-  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-  child: Row(
-    children: [
-      Expanded(
-          child: _toggle('My rentals', _myRentals,
-              () => setState(() => _myRentals = true))),
-      const SizedBox(width: 14),
-      Expanded(
-          child: _toggle('Requests', !_myRentals,
-              () => setState(() => _myRentals = false))),
-    ],
-  ),
-),
-Expanded(
-  child: !_myRentals
-      ? _requestsTab()
-      : widget.mobileNumber.isEmpty
-          ? _rentalsTab()
-          : Center(
-              child: Text('No rentals yet', style: AppText.caption)),
-)
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                      child: _toggle('My rentals', _myRentals,
+                          () => setState(() => _myRentals = true))),
+                  const SizedBox(width: 14),
+                  Expanded(
+                      child: _toggle('Requests', !_myRentals,
+                          () => setState(() => _myRentals = false))),
+                ],
+              ),
+            ),
+            Expanded(
+              child: _myRentals
+                  ? _list(_rentalsLoading, _rentalsError, _rentals,
+                      'No rentals yet', _fetchRentals, _rentalCard)
+                  : _list(_requestsLoading, _requestsError, _requests,
+                      'No requests right now', _fetchRequests, _requestCard),
+            ),
           ],
         ),
       ),
     );
   }
 
-  // ---------------- MY RENTALS ----------------
-  Widget _rentalsTab() {
-    final b = _banner;
-    final steps = _declined ? 1 : _steps.length;
-    return Column(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _box(Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(widget.itemName,
-                        style: TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 19,
-                            fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 4),
-                    Text(widget.subtitle, style: AppText.caption),
-                  ],
-                )),
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: _declined
-                        ? AppColors.danger.withValues(alpha: 0.12)
-                        : AppColors.primarySoft,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(b.$1,
-                          style: TextStyle(
-                              color: AppColors.textPrimary,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800)),
-                      const SizedBox(height: 4),
-                      Text(b.$2,
-                          style: TextStyle(
-                              color: AppColors.textPrimary, fontSize: 15)),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                for (int i = 0; i < steps; i++) _step(i, steps),
-                if (_declined) _declinedStep(),
-              ],
-            ),
-          ),
-        ),
-        Container(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-          decoration: BoxDecoration(
-            color: AppColors.scaffoldBg,
-            border: Border(top: BorderSide(color: AppColors.borderSubtle)),
-          ),
-          child: Column(
-            children: [
-              if (!_declined && _status >= 1) ...[
-                SizedBox(
-                  width: double.infinity,
-                  child: _outlineBtn(
-                    'Open handover check',
-                    () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => RentalHandoverScreen(
-                          itemName: widget.itemName,
-                          owner: widget.owner,
-                          startOnReturn: _status >= 3,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              Row(
-                children: [
-                  Expanded(
-                    child: _outlineBtn(
-                      'Preview next status',
-                      _declined || _status >= _steps.length - 1
-                          ? null
-                          : () => setState(() => _status++),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: _outlineBtn(
-                      _declined ? 'Reset preview' : 'Preview declined',
-                      () => setState(() {
-                        if (_declined) {
-                          _declined = false;
-                          _status = 0;
-                        } else {
-                          _declined = true;
-                        }
-                      }),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: kRentalAccent,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(28)),
-                  ),
-                  onPressed: () =>
-                      Navigator.of(context).popUntil((r) => r.isFirst),
-                  child: const Text('Back to home',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800)),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
+  Widget _list(
+    bool loading,
+    String? error,
+    List<Map<String, dynamic>> items,
+    String emptyText,
+    Future<void> Function() onRefresh,
+    Widget Function(Map<String, dynamic>) card,
+  ) {
+    if (loading) {
+      return Center(child: CircularProgressIndicator(color: AppColors.primary));
+    }
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (error != null || items.isEmpty)
+            Text(error ?? emptyText, style: AppText.caption),
+          for (final item in items) card(item),
+        ],
+      ),
     );
   }
 
-  Widget _step(int i, int total) {
-    final done = i <= _status && !_declined || (_declined && i == 0);
-    final last = i == total - 1 && !_declined;
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: 48,
-            child: Column(
-              children: [
-                _dot(done),
-                if (!last)
-                  Expanded(
-                    child: Container(
-                        width: 3, color: AppColors.borderSubtle),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
+  Widget _rentalCard(Map<String, dynamic> r) {
+    final status = '${r['status'] ?? ''}';
+    final label = switch (status) {
+      'PAYMENT_PENDING' => 'Payment confirming',
+      'PAYMENT_FAILED' => 'Payment failed',
+      'AWAITING_OWNER' => 'Waiting for owner',
+      'ACCEPTED' => 'Accepted · Item vaangum bodhu OTP sollunga',
+      'REJECTED' => 'Declined, refund initiated',
+      'EXPIRED_REFUNDED' => 'No reply, refund initiated',
+      'ACTIVE_RENTAL' => 'In use · Thirumba kudukkum bodhu OTP sollunga',
+      'COMPLETED' => 'Completed',
+      _ => status,
+    };
+    final otp = status == 'ACCEPTED'
+        ? r['pickupOtp']
+        : status == 'ACTIVE_RENTAL'
+            ? r['returnOtp']
+            : null;
+    return _card([
+      _heading('${r['productTitle'] ?? 'Item'}'),
+      const SizedBox(height: 6),
+      Text('${_date(r['startDate'])} to ${_date(r['endDate'])}',
+          style: AppText.caption),
+      Text('Total ₹${r['totalAmount'] ?? 0}', style: AppText.caption),
+      const SizedBox(height: 8),
+      Text(label,
+          style: TextStyle(
+              color: AppColors.primary, fontWeight: FontWeight.w800)),
+      if (otp != null) _heading('OTP: $otp'),
+    ]);
+  }
+
+  Widget _requestCard(Map<String, dynamic> r) {
+    final id = '${r['_id']}';
+    final status = '${r['status']}';
+    final phone = '${r['renterMobile'] ?? ''}';
+    final last4 = phone.length > 4 ? phone.substring(phone.length - 4) : phone;
+    final busy = _busyId != null;
+    return _card([
+      _heading('${r['productTitle'] ?? 'Item'}'),
+      const SizedBox(height: 6),
+      Text('Renter ••••$last4', style: AppText.caption),
+      Text('${_date(r['startDate'])} to ${_date(r['endDate'])}',
+          style: AppText.caption),
+      const SizedBox(height: 8),
+      Text('You earn ₹${r['rentAmount'] ?? 0}',
+          style: TextStyle(
+              color: AppColors.primary,
+              fontSize: 16,
+              fontWeight: FontWeight.w800)),
+      const SizedBox(height: 12),
+      if (status == 'AWAITING_OWNER')
+        Row(children: [
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(_steps[i].$1,
-                      style: TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 19,
-                          fontWeight: done ? FontWeight.w800 : FontWeight.w500)),
-                  const SizedBox(height: 2),
-                  Text(_steps[i].$2, style: AppText.caption),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _declinedStep() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 48,
-          height: 48,
-          decoration:
-              BoxDecoration(color: AppColors.danger, shape: BoxShape.circle),
-          child: const Icon(Icons.close_rounded, color: Colors.white),
+              child: _outlineBtn(
+                  'Decline', busy ? null : () => _respond(id, 'REJECT'))),
+          const SizedBox(width: 14),
+          Expanded(
+              child: _outlineBtn(
+                  'Accept', busy ? null : () => _respond(id, 'ACCEPT'))),
+        ])
+      else
+        SizedBox(
+          width: double.infinity,
+          child: _outlineBtn(
+              status == 'ACCEPTED' ? 'Give item (OTP)' : 'Take back (OTP)',
+              busy ? null : () => _verifyOtp(id, status == 'ACTIVE_RENTAL')),
         ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Declined by owner',
-                    style: TextStyle(
-                        color: AppColors.danger,
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800)),
-                Text('Payment refunded', style: AppText.caption),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
+    ]);
   }
 
-  Widget _dot(bool done) => Container(
-        width: 48,
-        height: 48,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: done ? AppColors.primary : Colors.transparent,
-          border: done
-              ? null
-              : Border.all(color: AppColors.textFaint, width: 3),
-        ),
-        child: done
-            ? Icon(Icons.check_rounded, color: AppColors.onPrimary, size: 24)
-            : null,
-      );
-
-  // ---------------- REQUESTS ----------------
-  Widget _requestsTab() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-              _requests.isEmpty
-                  ? 'No requests right now'
-                  : '${_requests.length} request${_requests.length == 1 ? '' : 's'} waiting for your reply',
-              style: AppText.caption),
-          const SizedBox(height: 12),
-          for (final r in List.of(_requests)) _requestCard(r),
-        ],
-      ),
-    );
+  String _date(dynamic v) {
+    final d = DateTime.tryParse('${v ?? ''}');
+    return d == null ? '-' : '${d.day}/${d.month}/${d.year}';
   }
 
-  Widget _requestCard(_Req r) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppColors.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              CircleAvatar(
-                radius: 28,
-                backgroundColor: AppColors.primary,
-                child: Text(r.initials,
-                    style: TextStyle(
-                        color: AppColors.onPrimary,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800)),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(r.name,
-                        style: TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800)),
-                    Text('ID verified · ★ ${r.rating} · ${r.rentals} rentals',
-                        style: AppText.caption),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(r.item,
-              style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800)),
-          const SizedBox(height: 6),
-          Text(r.meta, style: AppText.caption),
-          const SizedBox(height: 8),
-          Text('You earn ${r.earn}',
-              style: TextStyle(
-                  color: AppColors.primary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800)),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                  child: _outlineBtn('Decline', () => _respond(r, false))),
-              const SizedBox(width: 14),
-              Expanded(
-                child: SizedBox(
-                  height: 56,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: kRentalAccent,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(22)),
-                    ),
-                    onPressed: () => _respond(r, true),
-                    child: const Text('Accept',
-                        style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w800)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _heading(String text) => Text(text,
+      style: TextStyle(
+          color: AppColors.textPrimary,
+          fontSize: 18,
+          fontWeight: FontWeight.w800));
 
-  void _respond(_Req r, bool accept) {
-    setState(() => _requests.remove(r));
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(accept
-            ? 'Accepted ${r.name}\'s request'
-            : 'Declined ${r.name}\'s request')));
-  }
-
-  // ---------------- helpers ----------------
-  Widget _box(Widget child) => Container(
+  Widget _card(List<Widget> children) => Container(
         width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 14),
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: AppColors.cardBg,
           borderRadius: BorderRadius.circular(22),
           border: Border.all(color: AppColors.borderSubtle),
         ),
-        child: child,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: children,
+        ),
       );
 
   Widget _toggle(String label, bool on, VoidCallback onTap) {
@@ -504,15 +371,13 @@ Expanded(
         onPressed: onTap,
         style: OutlinedButton.styleFrom(
           side: BorderSide(
-              color: onTap == null
-                  ? AppColors.borderSubtle
-                  : AppColors.primary,
+              color:
+                  onTap == null ? AppColors.borderSubtle : AppColors.primary,
               width: 1.4),
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(22)),
         ),
         child: Text(label,
-            textAlign: TextAlign.center,
             style: TextStyle(
                 color: onTap == null ? AppColors.textFaint : AppColors.primary,
                 fontSize: 15,

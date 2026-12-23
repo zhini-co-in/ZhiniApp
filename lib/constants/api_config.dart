@@ -1,7 +1,7 @@
 class ApiConfig {
   static const String baseUrl = 'https://zhini.atom8itsolutions.com'; 
   //static const String baseUrl = 'https://crucial-purifier-canopener.ngrok-free.dev';
-  //static const String baseUrl = 'http://192.168.1.12:5000';
+  //static const String baseUrl = 'http://192.168.1.6:5000';
 
 
   static const String productSubmitUrl = '$baseUrl/product/submit';
@@ -71,5 +71,14 @@ static String customerBillingUrl(String phone, {String? homeId}) {
     static String get rentalTemplateUrl => '$baseUrl/product/template/rentalv1';
     static String myRentalProductsUrl(String mobile) =>
     '$baseUrl/rental/my?mobile=$mobile';
+    static String get createRentalOrderUrl => '$baseUrl/rental/create';
+    static String ownerBookingsUrl(String mobile) =>
+    '$baseUrl/rental/owner?ownerMobile=$mobile';
+static String respondBookingUrl(String id) =>
+    '$baseUrl/rental/$id/respond';
+    static String renterBookingsUrl(String mobile) =>
+    '$baseUrl/rental/renter?renterMobile=$mobile';
+    static String verifyPickupUrl(String id) => '$baseUrl/rental/$id/verify-pickup';
+static String verifyReturnUrl(String id) => '$baseUrl/rental/$id/verify-return';
 
 }

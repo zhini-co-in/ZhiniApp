@@ -13,6 +13,7 @@ import 'rental_detail_screen.dart';
 const Color kRentalAccent = Color(0xFFB5471F);
 
 class RentalListing {
+   final String id;
   final String name, owner, replies, rule, mode;
   final int price, rentals, deposit;
   final double rating, km;
@@ -26,7 +27,9 @@ class RentalListing {
 
   const RentalListing(this.name, this.price, this.rating, this.rentals, this.km,
       this.mode, this.owner, this.replies, this.deposit, this.rule, this.pin,
-      {this.images = const [],
+      {
+        this.id = '',
+        this.images = const [],
       this.description = '',
       this.condition = '',
       this.size = '',
@@ -65,6 +68,7 @@ class RentalListing {
       (j['depositAmount'] as num?)?.toInt() ?? 0,
       '',
       Alignment.center,
+       id: (j['_id'] ?? j['id'] ?? '').toString(),
       images: j['images'] is List
           ? (j['images'] as List).map((e) => e.toString()).toList()
           : const [],

@@ -37,6 +37,7 @@ import 'services/banner_loader.dart';
 import 'widgets/zhini_logo.dart';
 import 'map_picker_screen.dart';
 import 'utils/home_box_utils.dart';
+import 'utils/selected_home_bus.dart';
 
 // Called whenever HomeTab wants the Scan tab to open. `homeId` is the home
 // appliances should be attached to — pass null to make the backend create a
@@ -255,6 +256,7 @@ String get _displayName {
 
 @override
 void dispose() {
+  selectedHomeNotifier.removeListener(_onExternalHomeChange);
   _homeBox.listenable().removeListener(_boxListener);
   _bannerTimer?.cancel();
   _bannerController.dispose();
@@ -289,6 +291,7 @@ void didUpdateWidget(covariant HomeTab oldWidget) {
       if (mounted) _prefetchAllApplianceProviders();
     });
     applianceAddRequest.addListener(_onApplianceAddRequest);
+    selectedHomeNotifier.addListener(_onExternalHomeChange);
     _loadCachedCounts();
     _fetchAppliances();
     _fetchLatestTickets();
@@ -297,6 +300,25 @@ void didUpdateWidget(covariant HomeTab oldWidget) {
     _startBannerTimer();
     BannerLoader.load();
   }
+  void _onExternalHomeChange() {
+  final id = selectedHomeNotifier.value;
+  if (!mounted || id == null || id == _currentHomeId) return;
+  final i = _homes.indexWhere((h) => h['id']?.toString() == id);
+  if (i != -1) _selectHome(i);
+}
+
+void _selectHome(int index) {
+  setState(() {
+    _selectedHomeIndex = index;
+    _selectedHomeId = _homes[index]['id']?.toString();
+    _latestTickets = [];
+    _loadCachedCounts();
+  });
+  _notifySelectedHome();
+  _prefetchServiceCounts();
+  _prefetchAllApplianceProviders();
+  _fetchLatestTickets();
+}
 
   void _onApplianceAddRequest() {
     final name = applianceAddRequest.value;
@@ -1040,18 +1062,19 @@ void didUpdateWidget(covariant HomeTab oldWidget) {
   double? get _searchLng =>
       _hasRegisteredHome ? (_currentHomeLng ?? _lng) : _lng;
 
-  void _notifySelectedHome() {
-    final id = _currentHomeId;
-    final addr = _currentAddress;
-    final pin = _currentPincode;
-    if (id == _lastNotifiedId && addr == _lastNotifiedAddress && pin == _lastNotifiedPincode) {
-      return;
-    }
-    _lastNotifiedId = id;
-    _lastNotifiedAddress = addr;
-    _lastNotifiedPincode = pin;
-    widget.onSelectedHomeChanged?.call(id, addr, pin);
+void _notifySelectedHome() {
+  final id = _currentHomeId;
+  final addr = _currentAddress;
+  final pin = _currentPincode;
+  if (id == _lastNotifiedId && addr == _lastNotifiedAddress && pin == _lastNotifiedPincode) {
+    return;
   }
+  _lastNotifiedId = id;
+  _lastNotifiedAddress = addr;
+  _lastNotifiedPincode = pin;
+  if (id != null) selectedHomeNotifier.value = id;
+  widget.onSelectedHomeChanged?.call(id, addr, pin);
+}
 
   String _homeLabel(Map<String, dynamic> home, int index) {
     final saved = home['homeName']?.toString().trim() ?? '';
@@ -2175,7 +2198,7 @@ Widget _buildBrandLogo() {
       offset: const Offset(0, 40),
       color: AppColors.cardBg,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      onSelected: (value) {
+onSelected: (value) {
   // 1000+ => edit icon of home (value - 1000)
   if (value >= 1000) {
     _openEditHomeDialog(index: value - 1000);
@@ -2186,16 +2209,7 @@ Widget _buildBrandLogo() {
     return;
   }
   if (value == _selectedHomeIndex) return;
-  setState(() {
-    _selectedHomeIndex = value;
-    _selectedHomeId = _homes[value]['id']?.toString();
-    _latestTickets = [];
-    _loadCachedCounts();
-  });
-  _notifySelectedHome();
-  _prefetchServiceCounts();
-  _prefetchAllApplianceProviders();
-  _fetchLatestTickets();
+  _selectHome(value);
 },
 itemBuilder: (context) => [
   for (int i = 0; i < _homes.length; i++)

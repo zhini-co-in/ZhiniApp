@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'constants/api_config.dart';
+import 'models/home_model.dart';
 import 'services/api_client.dart';
 import 'theme/app_theme.dart';
+import 'utils/selected_home_bus.dart';
 import 'rental_search_screen.dart';
 import 'rental_bookings_screen.dart';
 import 'rental_list_item_screen.dart';
@@ -16,7 +19,7 @@ class _Product {
   final bool ownerVerified;
   final String? image;
   final String description;
-    final List<String> images;
+  final List<String> images;
   final String condition, size, availableFrom, availableTo;
   final int hourlyRate;
   final double? weightKg;
@@ -32,7 +35,7 @@ class _Product {
         distanceKm = (j['distanceKm'] as num?)?.toDouble() ?? 0,
         ownerVerified = j['ownerIsVerified'] == true,
         description = (j['description'] ?? '').toString(),
-                images = (j['images'] is List)
+        images = (j['images'] is List)
             ? (j['images'] as List).map((e) => e.toString()).toList()
             : <String>[],
         condition = (j['condition'] ?? '').toString(),
@@ -71,6 +74,8 @@ class _RentalScreenState extends State<RentalScreen> {
     ('Party', Icons.celebration_outlined),
   ];
 
+  final _homeBox = Hive.box<HomeModel>('homes');
+
   double _radius = 5;
   String? _category;
   bool _loading = false;
@@ -81,23 +86,58 @@ class _RentalScreenState extends State<RentalScreen> {
       .where((p) => _category == null || p.category == _category)
       .toList();
 
+  // ── Selected home ──
+  String? get _homeId => selectedHomeNotifier.value ?? widget.homeId;
+
+  List<Map<String, dynamic>> get _homes => _homeBox.values
+      .map((h) => h.toMap())
+      .where((h) => h['address']?.toString().trim().toLowerCase() != 'default')
+      .toList();
+
+  String _homeName(Map<String, dynamic> h) {
+    final name = h['homeName']?.toString().trim() ?? '';
+    if (name.isNotEmpty && name.toLowerCase() != 'default home') return name;
+    return (h['address']?.toString() ?? '').split(',').first.trim();
+  }
+
+  String get _location {
+    for (final h in _homes) {
+      if (h['id']?.toString() == _homeId) return _homeName(h);
+    }
+    return widget.location;
+  }
+
   @override
   void initState() {
     super.initState();
+    selectedHomeNotifier.addListener(_onHomeChanged);
     _fetch();
+  }
+
+  @override
+  void dispose() {
+    selectedHomeNotifier.removeListener(_onHomeChanged);
+    super.dispose();
+  }
+
+  void _onHomeChanged() {
+    if (mounted && selectedHomeNotifier.value != null) _fetch();
   }
 
   @override
   void didUpdateWidget(covariant RentalScreen old) {
     super.didUpdateWidget(old);
-    if (old.homeId != widget.homeId) _fetch();
+    if (old.homeId != widget.homeId && selectedHomeNotifier.value == null) {
+      _fetch();
+    }
   }
 
   Future<void> _fetch() async {
-    final id = widget.homeId;
+    final id = _homeId;
     if (id == null || id.isEmpty) {
       setState(() {
         _products = [];
+        _loading = false;
         _error = 'Add your home to see nearby items';
       });
       return;
@@ -110,26 +150,30 @@ class _RentalScreenState extends State<RentalScreen> {
       final res =
           await ApiClient.get(ApiConfig.nearbyRentalUrl(id, _radius.round()));
       debugPrint('⬅️ nearby ${res.statusCode} ${res.body}');
+      if (!mounted || id != _homeId) return; // old home response: ignore
       final data = jsonDecode(res.body);
       if (res.statusCode == 200 && data['success'] == true) {
         final list = (data['data'] as List)
             .map((e) => _Product.fromJson(Map<String, dynamic>.from(e)))
             .toList();
-        if (mounted) setState(() => _products = list);
+        setState(() => _products = list);
       } else {
-        if (mounted) {
-          setState(() {
-            _products = [];
-            _error = (data['message'] ?? data['error'] ?? 'Could not load')
-                .toString();
-          });
-        }
+        setState(() {
+          _products = [];
+          _error = (data['message'] ?? data['error'] ?? 'Could not load')
+              .toString();
+        });
       }
     } catch (e) {
       debugPrint('❌ nearby error: $e');
-      if (mounted) setState(() => _error = 'Network error. Pull to retry.');
+      if (mounted && id == _homeId) {
+        setState(() {
+          _products = [];
+          _error = 'Network error. Pull to retry.';
+        });
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && id == _homeId) setState(() => _loading = false);
     }
   }
 
@@ -151,15 +195,15 @@ class _RentalScreenState extends State<RentalScreen> {
               context,
               MaterialPageRoute(
                 builder: (_) => RentalListItemScreen(
-                  homeId: widget.homeId,
+                  homeId: _homeId,
                   ownerMobile: widget.mobileNumber,
                 ),
               ),
             );
-            if (ok == true) {
-  _fetch();
-  rentalItemsChanged.value++;
-}
+            if (ok == true && mounted) {
+              _fetch();
+              rentalItemsChanged.value++;
+            }
           },
           child: Icon(Icons.add_rounded, color: AppColors.onPrimary, size: 34),
         ),
@@ -174,7 +218,11 @@ class _RentalScreenState extends State<RentalScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _header(),
+                // Home peru edit aana udane header update aagum
+                ValueListenableBuilder<Box<HomeModel>>(
+                  valueListenable: _homeBox.listenable(),
+                  builder: (_, __, ___) => _header(),
+                ),
                 const SizedBox(height: 16),
                 _searchBox(),
                 const SizedBox(height: 18),
@@ -242,19 +290,47 @@ class _RentalScreenState extends State<RentalScreen> {
     return Row(
       children: [
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Your location', style: AppText.caption),
-              const SizedBox(height: 2),
-              Text(widget.location,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800)),
+          child: PopupMenuButton<String>(
+            color: AppColors.cardBg,
+            offset: const Offset(0, 48),
+            onSelected: (id) => selectedHomeNotifier.value = id,
+            itemBuilder: (_) => [
+              for (final h in _homes)
+                PopupMenuItem<String>(
+                  value: h['id']?.toString(),
+                  child: Text(
+                    _homeName(h),
+                    style: TextStyle(
+                      color: h['id']?.toString() == _homeId
+                          ? AppColors.primary
+                          : AppColors.textPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
             ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Your location', style: AppText.caption),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(_location,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800)),
+                    ),
+                    Icon(Icons.keyboard_arrow_down_rounded,
+                        color: AppColors.primary),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
         const SizedBox(width: 10),
@@ -263,9 +339,9 @@ class _RentalScreenState extends State<RentalScreen> {
           onTap: () => Navigator.push(
             context,
             MaterialPageRoute(
-  builder: (_) => RentalBookingsScreen(
-      mobileNumber: widget.mobileNumber),
-),
+              builder: (_) =>
+                  RentalBookingsScreen(mobileNumber: widget.mobileNumber),
+            ),
           ),
           child: Container(
             height: 46,
@@ -309,15 +385,15 @@ class _RentalScreenState extends State<RentalScreen> {
     return InkWell(
       borderRadius: BorderRadius.circular(18),
       onTap: () => Navigator.push(
-  context,
-  MaterialPageRoute(
-    builder: (_) => RentalSearchScreen(
-      homeId: widget.homeId,
-      radiusKm: _radius.round(),
-      location: widget.location.split(',').first.trim(),
-    ),
-  ),
-),
+        context,
+        MaterialPageRoute(
+          builder: (_) => RentalSearchScreen(
+            homeId: _homeId,
+            radiusKm: _radius.round(),
+            location: _location.split(',').first.trim(),
+          ),
+        ),
+      ),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17),
         decoration: BoxDecoration(
@@ -425,7 +501,7 @@ class _RentalScreenState extends State<RentalScreen> {
   Widget _itemCard(_Product p) {
     return InkWell(
       onTap: () {
-                final listing = RentalListing(
+        final listing = RentalListing(
           p.title,
           p.dailyRate,
           0,

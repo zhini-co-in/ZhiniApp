@@ -42,6 +42,7 @@ import 'services/account_service.dart';
 import 'map_picker_screen.dart';
 import 'utils/home_box_utils.dart';
 import 'verify_identity_screen.dart';
+import 'utils/selected_home_bus.dart';
 
 // Optional, backend-fed extras. Leave null/default until you have a real
 // source for them — the UI degrades gracefully either way.
@@ -108,6 +109,21 @@ class _ProfileTabState extends State<ProfileTab> {
   static const String _hiddenSetupRoomKey = '__setup__';
 
   late String _displayName = widget.name;
+  @override
+void initState() {
+  super.initState();
+  selectedHomeNotifier.addListener(_onHomeChanged);
+}
+
+@override
+void dispose() {
+  selectedHomeNotifier.removeListener(_onHomeChanged);
+  super.dispose();
+}
+
+void _onHomeChanged() {
+  if (mounted) setState(() {});
+}
 
   @override
   void didUpdateWidget(covariant ProfileTab oldWidget) {
@@ -156,15 +172,15 @@ class _ProfileTabState extends State<ProfileTab> {
   // The home selected in HomeTab. Falls back to the first registered home
   // if the id is unknown / not yet synced.
   Map<String, dynamic>? _selectedHome(List<Map<String, dynamic>> homes) {
-    if (homes.isEmpty) return null;
-    final id = widget.selectedHomeId;
-    if (id != null) {
-      for (final h in homes) {
-        if (h['id']?.toString() == id) return h;
-      }
+  if (homes.isEmpty) return null;
+  final id = selectedHomeNotifier.value ?? widget.selectedHomeId;
+  if (id != null) {
+    for (final h in homes) {
+      if (h['id']?.toString() == id) return h;
     }
-    return homes.first;
   }
+  return homes.first;
+}
 
   bool _isSelected(Map<String, dynamic> home, List<Map<String, dynamic>> homes) =>
       home['id']?.toString() == _selectedHome(homes)?['id']?.toString();
@@ -856,6 +872,7 @@ Future<void> _submitFeedback(int rating, String feedback) async {
       confirmLabel: AppStrings.logOut,
     );
     if (confirm != true) return;
+    selectedHomeNotifier.value = null;
     ApiClient.reset();
     await FirebaseAuth.instance.signOut();
     await SessionManager.clearSession();
@@ -988,6 +1005,7 @@ if (!confirm || !mounted) return;
       debugPrint('Firebase user delete skipped: $e');
     }
 
+selectedHomeNotifier.value = null;
     ApiClient.reset();
     await FirebaseAuth.instance.signOut();
     await SessionManager.clearSession();
@@ -1242,7 +1260,7 @@ _groupCard([
         builder: (_) => WarrantyVaultScreen(
           mobileNumber: widget.mobileNumber,
           name: _displayName,
-          homeId: widget.selectedHomeId,
+          homeId: _selectedHome(homes)?['id']?.toString(),
         ),
       ),
     ),
@@ -2009,7 +2027,7 @@ _groupCard([
   // ---------------------------------------------------------------------
   // HOMES LIST  (PRIMARY badge = the home selected in HomeTab)
   // ---------------------------------------------------------------------
-  List<Widget> _buildHomesList(List<Map<String, dynamic>> homes) {
+   List<Widget> _buildHomesList(List<Map<String, dynamic>> homes) {
     if (homes.isEmpty) {
       return [
         Padding(
@@ -2021,90 +2039,94 @@ _groupCard([
     return homes.asMap().entries.map((entry) {
       final home = entry.value;
       final address = home['address']?.toString() ?? '';
-            final savedName = home['homeName']?.toString().trim() ?? '';
-            final title = (savedName.isNotEmpty && savedName.toLowerCase() != 'default home')
+      final savedName = home['homeName']?.toString().trim() ?? '';
+      final title = (savedName.isNotEmpty && savedName.toLowerCase() != 'default home')
           ? savedName
           : (address.isNotEmpty ? address.split(',').first.trim() : AppStrings.homeN(entry.key + 1));
       final locality = address.contains(',') ? address.split(',').skip(1).join(',').trim() : '';
       final deviceCount = _deviceCountForHome(home);
       final isSelected = _isSelected(home, homes);
 
-      return Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppColors.cardBg,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: isSelected ? AppColors.primary.withValues(alpha: 0.6) : AppColors.borderSubtle,
-            width: isSelected ? 1.4 : 1,
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => selectedHomeNotifier.value = home['id']?.toString(),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.cardBg,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: isSelected ? AppColors.primary.withValues(alpha: 0.6) : AppColors.borderSubtle,
+              width: isSelected ? 1.4 : 1,
+            ),
           ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: (isSelected ? AppColors.primary : AppColors.textMuted).withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(13),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: (isSelected ? AppColors.primary : AppColors.textMuted).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Icon(isSelected ? Icons.home_rounded : Icons.home_outlined,
+                    size: 22, color: isSelected ? AppColors.primary : AppColors.textMuted),
               ),
-              child: Icon(isSelected ? Icons.home_rounded : Icons.home_outlined,
-                  size: 22, color: isSelected ? AppColors.primary : AppColors.textMuted),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                color: AppColors.textPrimary,
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w700)),
-                      ),
-                      if (isSelected) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.primarySoft,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(AppStrings.primaryBadge,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                  color: AppColors.primary,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.6)),
+                                  color: AppColors.textPrimary,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700)),
                         ),
+                        if (isSelected) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.primarySoft,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(AppStrings.primaryBadge,
+                                style: TextStyle(
+                                    color: AppColors.primary,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.6)),
+                          ),
+                        ],
                       ],
+                    ),
+                    if (locality.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(locality, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.caption),
                     ],
-                  ),
-                  if (locality.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(locality, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.caption),
+                    const SizedBox(height: 4),
+                    Text(AppStrings.devicesAmc(deviceCount, isSelected), style: AppText.caption),
                   ],
-                  const SizedBox(height: 4),
-                  Text(AppStrings.devicesAmc(deviceCount, isSelected), style: AppText.caption),
-                ],
+                ),
               ),
-            ),
-            InkWell(
-              onTap: () => _openEditAddressDialog(home),
-              borderRadius: BorderRadius.circular(20),
-              child: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(color: AppColors.primarySoft, shape: BoxShape.circle),
-                child: Icon(Icons.edit_outlined, color: AppColors.primary, size: 16),
+              InkWell(
+                onTap: () => _openEditAddressDialog(home),
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(color: AppColors.primarySoft, shape: BoxShape.circle),
+                  child: Icon(Icons.edit_outlined, color: AppColors.primary, size: 16),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }).toList();

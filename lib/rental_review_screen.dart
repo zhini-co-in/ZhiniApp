@@ -2,6 +2,12 @@ import 'package:flutter/material.dart';
 import 'theme/app_theme.dart';
 import 'rental_search_screen.dart';
 import 'rental_bookings_screen.dart';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:razorpay_flutter/razorpay_flutter.dart';
+import 'constants/api_config.dart';
+import 'services/device_id_service.dart';
 
 class RentalReviewScreen extends StatefulWidget {
   final RentalListing item;
@@ -28,11 +34,104 @@ class RentalReviewScreen extends StatefulWidget {
 class _RentalReviewScreenState extends State<RentalReviewScreen> {
   late bool _daily = widget.daily;
   bool _pickup = true;
+    final _razorpay = Razorpay();
+  bool _paying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _razorpay.on(Razorpay.EVENT_PAYMENT_SUCCESS, _onSuccess);
+    _razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, _onError);
+  }
+
+  @override
+  void dispose() {
+    _razorpay.clear();
+    super.dispose();
+  }
+
+  void _fail(String m) {
+    if (!mounted) return;
+    setState(() => _paying = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+  }
+
+  Future<void> _pay() async {
+    setState(() => _paying = true);
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      final token = await user?.getIdToken();
+      if (token == null) return _fail('Please sign in again');
+      final mobile = ApiConfig.stripCountryCode(user?.phoneNumber ?? '');
+
+      final start = DateTime(2026, 12, widget.day, _daily ? 0 : widget.startHour);
+      final end = _daily
+          ? DateTime(2026, 12, widget.day + _dayCount - 1)
+          : start.add(Duration(hours: _hourCount));
+
+      final res = await http
+          .post(
+            Uri.parse(ApiConfig.createRentalOrderUrl),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'x-device-id': await DeviceIdService.getDeviceId(),
+              'x-user-phone': mobile,
+            },
+            body: jsonEncode({
+              'productId': widget.item.id,
+              'renterMobile': mobile,
+              'rentAmount': _rent,
+              'safetyFee': _fee,
+              'depositAmount': _deposit,
+              'startDate': start.toIso8601String(),
+              'endDate': end.toIso8601String(),
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+
+      final body = jsonDecode(res.body);
+      if (!mounted) return;
+      if (res.statusCode != 201 || body['success'] != true) {
+        return _fail('${body['message'] ?? 'Could not create order'}');
+      }
+
+      final order = body['data'];
+      _razorpay.open({
+        'key': order['keyId'],
+        'order_id': order['razorpayOrderId'],
+        'amount': order['amountPaise'],
+        'currency': order['currency'],
+        'name': 'ZHINI',
+        'description': widget.item.name,
+        'prefill': {'contact': mobile},
+      });
+    } catch (e) {
+      debugPrint('❌ pay error: $e');
+      _fail('Payment could not start. Try again.');
+    }
+  }
+
+  void _onError(PaymentFailureResponse r) => _fail(r.message ?? 'Payment failed');
+
+  void _onSuccess(PaymentSuccessResponse r) {
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => RentalBookingsScreen(
+          itemName: widget.item.name,
+          subtitle: _summarySub,
+          owner: widget.item.owner,
+        ),
+      ),
+      (route) => route.isFirst,
+    );
+  }
 
   String _two(int n) => n.toString().padLeft(2, '0');
 
   int get _days => (widget.endDay ?? widget.day) - widget.day + 1;
-  int get _hourRate => (widget.item.price / 6).round();
+    num get _hourRate => widget.item.hourlyRate;
 
   // Hourly -> daily switch: 1 day. Daily -> hourly switch: uses chosen hours or 3.
   int get _dayCount => widget.daily ? _days : 1;
@@ -41,7 +140,7 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
   double get _rent => _daily
       ? (widget.item.price * _dayCount).toDouble()
       : (_hourRate * _hourCount).toDouble();
-  double get _fee => _rent * 0.15;
+    double get _fee => (_rent * 15).round() / 100;
   int get _deposit => widget.item.deposit;
   double get _total => _rent + _fee + _deposit;
 
@@ -117,13 +216,14 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
                             child: _toggle('Daily', _daily,
                                 () => setState(() => _daily = true))),
                         const SizedBox(width: 14),
-                        Expanded(
-                            child: _toggle('Hourly', !_daily,
-                                () => setState(() => _daily = false))),
+                                                Expanded(
+                            child: _toggle('Hourly', !_daily, () {
+                          if (_hourRate > 0) setState(() => _daily = false);
+                        })),
                       ],
                     ),
                     const SizedBox(height: 14),
-                    Row(
+                    IntrinsicHeight(child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Expanded(
@@ -138,7 +238,7 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
                               () => setState(() => _pickup = false)),
                         ),
                       ],
-                    ),
+                    )),
                     const SizedBox(height: 8),
                     Text('Delivery charge is paid directly to the delivery service',
                         style: AppText.caption),
@@ -249,20 +349,7 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(28)),
                   ),
-                  onPressed: () {
-  // TODO: UPI payment + send request to owner
-  final nav = Navigator.of(context);
-  nav.pushAndRemoveUntil(
-    MaterialPageRoute(
-      builder: (_) => RentalBookingsScreen(
-        itemName: it.name,
-        subtitle: _summarySub,
-        owner: it.owner,
-      ),
-    ),
-    (r) => r.isFirst,
-  );
-},
+                                    onPressed: _paying ? null : _pay,
                   child: Text('Pay ${_money(_total)} and send request',
                       style: const TextStyle(
                           color: Colors.white,

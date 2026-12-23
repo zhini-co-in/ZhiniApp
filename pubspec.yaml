@@ -48,6 +48,7 @@ dependencies:
   flutter_map: ^8.3.2
   latlong2: ^0.10.1
   http_parser: ^4.0.2
+  razorpay_flutter: ^1.4.7
 
 
 dev_dependencies:

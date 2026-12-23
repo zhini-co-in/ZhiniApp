@@ -73,6 +73,13 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
     }
     super.dispose();
   }
+    static const double _safetyPercent = 15;
+
+  // 150 -> 22.50, empty -> 0
+  double _safetyFee(TextEditingController c) {
+    final amount = double.tryParse(c.text.trim()) ?? 0;
+    return (amount * _safetyPercent).round() / 100;
+  }
 
   bool get _canSubmit =>
       _title.text.trim().isNotEmpty &&
@@ -186,8 +193,10 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
         'condition': _condition,
         'size': _size,
         'weightKg': _weight.text.trim(),
-        'dailyRate': _perDay.text.trim(),
+                'dailyRate': _perDay.text.trim(),
+        'dailyRatesafetyFee': _safetyFee(_perDay).toStringAsFixed(2),
         'hourlyRate': _perHour.text.trim(),
+        'hourlyRatesafetyFee': _safetyFee(_perHour).toStringAsFixed(2),
         'depositAmount': _deposit.text.trim(),
         'availableFrom': _from.toIso8601String().substring(0, 10),
         'availableTo': _to.toIso8601String().substring(0, 10),
@@ -297,6 +306,13 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
                             child: _col('Deposit ₹',
                                 _field(_deposit, '1000', number: true))),
                       ]),
+                                            const SizedBox(height: 4),
+                      Text(
+                        'Safety fee (15%): ₹${_safetyFee(_perDay).toStringAsFixed(2)} /day · '
+                        '₹${_safetyFee(_perHour).toStringAsFixed(2)} /hour',
+                        style: TextStyle(
+                            color: AppColors.textMuted, fontSize: 12),
+                      ),
                       const SizedBox(height: 8),
                       _pair(
                         _col('Available from',
