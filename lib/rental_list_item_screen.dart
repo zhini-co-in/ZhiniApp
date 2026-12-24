@@ -8,6 +8,7 @@ import 'constants/api_config.dart';
 import 'services/device_id_service.dart';
 import 'theme/app_theme.dart';
 import 'rental_catalog.dart';
+import 'in_app_camera.dart';
 
 class RentalListItemScreen extends StatefulWidget {
   final String? homeId;
@@ -130,8 +131,10 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
 
   void _pickPhoto(int i) {
     Future<void> pick(ImageSource src) async {
-      final f = await _picker.pickImage(
-          source: src, imageQuality: 50, maxWidth: 1000);
+            final f = src == ImageSource.camera
+          ? await takePhoto(context)
+          : await _picker.pickImage(
+              source: src, imageQuality: 50, maxWidth: 1000);
       if (f != null && mounted) setState(() => _photos[i] = f);
     }
 

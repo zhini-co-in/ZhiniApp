@@ -8,6 +8,7 @@ import 'constants/api_config.dart';
 import 'services/device_id_service.dart';
 import 'theme/app_theme.dart';
 import 'rental_search_screen.dart';
+import 'in_app_camera.dart';
 
 class RentalHandoverScreen extends StatefulWidget {
   final String bookingId;
@@ -31,7 +32,6 @@ class _RentalHandoverScreenState extends State<RentalHandoverScreen> {
   static const _labels = ['Front', 'Side', 'Accessories', 'Serial number'];
   static const _checkLabels = ['Item is working', 'All accessories included'];
 
-  final _picker = ImagePicker();
   final _otp = TextEditingController();
   final _upi = TextEditingController();
   final List<XFile?> _photos = [null, null, null, null];
@@ -58,8 +58,7 @@ class _RentalHandoverScreenState extends State<RentalHandoverScreen> {
 
   Future<void> _takePhoto(int i) async {
     try {
-      final f = await _picker.pickImage(
-          source: ImageSource.camera, imageQuality: 50, maxWidth: 1000);
+            final f = await takePhoto(context);
       if (f != null && mounted) setState(() => _photos[i] = f);
     } catch (e) {
       debugPrint('❌ camera error: $e');
