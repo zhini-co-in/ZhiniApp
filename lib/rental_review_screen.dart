@@ -12,8 +12,8 @@ import 'services/device_id_service.dart';
 class RentalReviewScreen extends StatefulWidget {
   final RentalListing item;
   final bool daily;
-  final int day; // start day (Dec)
-  final int? endDay; // daily mode end day
+  final DateTime day;// start day (Dec)
+  final DateTime? endDay; // daily mode end day
   final int startHour; // 24h, hourly mode
   final int hours; // hourly mode duration
 
@@ -57,6 +57,7 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
   }
 
   Future<void> _pay() async {
+    debugPrint('🆔 productId: "${widget.item.id}"');
     setState(() => _paying = true);
     try {
       final user = FirebaseAuth.instance.currentUser;
@@ -64,9 +65,11 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
       if (token == null) return _fail('Please sign in again');
       final mobile = ApiConfig.stripCountryCode(user?.phoneNumber ?? '');
 
-      final start = DateTime(2026, 12, widget.day, _daily ? 0 : widget.startHour);
+            final day = widget.day;
+      final start = DateTime(
+          day.year, day.month, day.day, _daily ? 0 : widget.startHour);
       final end = _daily
-          ? DateTime(2026, 12, widget.day + _dayCount - 1)
+          ? DateTime(day.year, day.month, day.day + _dayCount - 1)
           : start.add(Duration(hours: _hourCount));
 
       final res = await http
@@ -130,7 +133,8 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
 
   String _two(int n) => n.toString().padLeft(2, '0');
 
-  int get _days => (widget.endDay ?? widget.day) - widget.day + 1;
+    int get _days =>
+      (widget.endDay ?? widget.day).difference(widget.day).inDays + 1;
     num get _hourRate => widget.item.hourlyRate;
 
   // Hourly -> daily switch: 1 day. Daily -> hourly switch: uses chosen hours or 3.
@@ -154,16 +158,17 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
   }
 
   String get _summarySub {
-    final it = widget.item;
+    String date(DateTime d) => '${d.day}/${d.month}';
+    final owner = widget.item.owner;
     if (_daily) {
-      final d = widget.endDay == null || widget.endDay == widget.day
-          ? '${widget.day} Dec'
-          : '${widget.day}–${widget.endDay} Dec';
-      return '$d · $_dayCount ${_dayCount == 1 ? 'day' : 'days'} · Owner ${it.owner}';
+      final d = _dayCount == 1
+          ? date(widget.day)
+          : '${date(widget.day)} – ${date(widget.endDay!)}';
+      return '$d · $_dayCount ${_dayCount == 1 ? 'day' : 'days'} · Owner $owner';
     }
     final end = widget.startHour + _hourCount;
-    return '${widget.day} Dec · ${_two(widget.startHour)}:00 to ${_two(end)}:00 · '
-        '$_hourCount hours · Owner ${it.owner}';
+    return '${date(widget.day)} · ${_two(widget.startHour)}:00 to ${_two(end)}:00 · '
+        '$_hourCount hours · Owner $owner';
   }
 
   @override

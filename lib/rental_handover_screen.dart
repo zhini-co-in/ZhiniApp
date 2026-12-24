@@ -1,18 +1,26 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'constants/api_config.dart';
+import 'services/device_id_service.dart';
 import 'theme/app_theme.dart';
 import 'rental_search_screen.dart';
-import 'rental_return_screen.dart';
 
 class RentalHandoverScreen extends StatefulWidget {
+  final String bookingId;
   final String itemName;
-  final String owner; // "Priya N."
-  final bool startOnReturn;
+  final String ownerMobile;
+  final bool isReturn;
 
   const RentalHandoverScreen({
     super.key,
-    this.itemName = 'Bosch impact drill',
-    this.owner = 'Priya N.',
-    this.startOnReturn = false,
+    required this.bookingId,
+    required this.itemName,
+    required this.ownerMobile,
+    required this.isReturn,
   });
 
   @override
@@ -21,318 +29,233 @@ class RentalHandoverScreen extends StatefulWidget {
 
 class _RentalHandoverScreenState extends State<RentalHandoverScreen> {
   static const _labels = ['Front', 'Side', 'Accessories', 'Serial number'];
-  static const _code = '4827';
+  static const _checkLabels = ['Item is working', 'All accessories included'];
 
-  late bool _ownerToRenter = !widget.startOnReturn;
-  final Set<int> _photos = {};
+  final _picker = ImagePicker();
+  final _otp = TextEditingController();
+  final _upi = TextEditingController();
+  final List<XFile?> _photos = [null, null, null, null];
   final Set<int> _checks = {};
+  bool _busy = false;
 
-  String get _ownerFirst => widget.owner.split(' ').first;
-  String get _kind => widget.itemName.toLowerCase().contains('drill')
-      ? 'Drill'
-      : 'Item';
-  List<String> get _checkItems =>
-      ['$_kind powers on', '2 bits and case included'];
+  int get _count => _photos.where((p) => p != null).length;
 
-  void _switchTab(bool o2r) => setState(() {
-        _ownerToRenter = o2r;
-        _photos.clear();
-        _checks.clear();
-      });
+  bool get _ready =>
+      _count == 4 &&
+      _checks.length == _checkLabels.length &&
+      _otp.text.trim().isNotEmpty &&
+      !_busy;
 
-  void _goReturn() => Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => RentalReturnScreen(
-              itemName: widget.itemName, owner: widget.owner),
-        ),
-      );
+  @override
+  void dispose() {
+    _otp.dispose();
+    _upi.dispose();
+    super.dispose();
+  }
 
-  void _confirm() {
-    if (_ownerToRenter) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Handover confirmed')));
-      _switchTab(false); // next: renter -> owner on return
-    } else {
-      _goReturn();
+  void _snack(String m) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
+  Future<void> _takePhoto(int i) async {
+    try {
+      final f = await _picker.pickImage(
+          source: ImageSource.camera, imageQuality: 50, maxWidth: 1000);
+      if (f != null && mounted) setState(() => _photos[i] = f);
+    } catch (e) {
+      debugPrint('❌ camera error: $e');
+      if (mounted) _snack('Could not open the camera');
     }
   }
 
-  @override
+  Future<void> _confirm() async {
+    setState(() => _busy = true);
+    try {
+      final token = await FirebaseAuth.instance.currentUser?.getIdToken();
+      final upi = _upi.text.trim();
+      final res = await http
+          .post(
+            Uri.parse(widget.isReturn
+                ? ApiConfig.verifyReturnUrl(widget.bookingId)
+                : ApiConfig.verifyPickupUrl(widget.bookingId)),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'x-device-id': await DeviceIdService.getDeviceId(),
+              'x-user-phone': widget.ownerMobile,
+            },
+            body: jsonEncode({
+              'otp': _otp.text.trim(),
+              'ownerMobile': widget.ownerMobile,
+              if (widget.isReturn && upi.isNotEmpty) 'ownerUpiId': upi,
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
+      final data = jsonDecode(res.body);
+      if (!mounted) return;
+      _snack('${data['message'] ?? 'Could not verify'}');
+      if (res.statusCode == 200 && data['success'] == true) {
+        Navigator.pop(context);
+        return;
+      }
+    } catch (e) {
+      debugPrint('❌ handover error: $e');
+      if (mounted) _snack('Network error. Please check the booking status.');
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+   @override
   Widget build(BuildContext context) {
-    final ready = _photos.length == 4;
     return Scaffold(
       backgroundColor: AppColors.scaffoldBg,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 16, 0),
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: Icon(Icons.arrow_back_ios_new_rounded,
-                        color: AppColors.textPrimary, size: 20),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  Text('Handover check',
-                      style: TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800)),
-                ],
-              ),
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                            child: _toggle('Owner to Renter', _ownerToRenter,
-                                () => _switchTab(true))),
-                        const SizedBox(width: 14),
-                        Expanded(
-                            child: _toggle('Renter to Owner', !_ownerToRenter,
-                                () => _switchTab(false))),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                        _ownerToRenter
-                            ? '$_ownerFirst: take 4 photos'
-                            : 'You: take 4 photos',
-                        style: TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 12),
-                    GridView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: 4,
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
-                        crossAxisSpacing: 14,
-                        mainAxisSpacing: 14,
-                        mainAxisExtent: 95,
-                      ),
-                      itemBuilder: (_, i) => _photoTile(i),
-                    ),
-                    const SizedBox(height: 16),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                      decoration: BoxDecoration(
-                        color: AppColors.cardBg,
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(color: AppColors.borderSubtle),
-                      ),
-                      child: Column(
-                        children: [
-                          for (int i = 0; i < _checkItems.length; i++)
-                            _check(_checkItems[i], _checks.contains(i), () {
-                              setState(() => _checks.contains(i)
-                                  ? _checks.remove(i)
-                                  : _checks.add(i));
-                            }),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      decoration: BoxDecoration(
-                        color: AppColors.primarySoft,
-                        borderRadius: BorderRadius.circular(22),
-                      ),
-                      child: Column(
-                        children: [
-                          Text(
-                              _ownerToRenter
-                                  ? 'Renter enters this code with $_ownerFirst'
-                                  : 'Renter shares this code with $_ownerFirst on return',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                  color: AppColors.textPrimary, fontSize: 15)),
-                          const SizedBox(height: 6),
-                          Text(_code.split('').join(' '),
-                              style: TextStyle(
-                                  color: AppColors.textPrimary,
-                                  fontSize: 38,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 2)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-              decoration: BoxDecoration(
-                color: AppColors.scaffoldBg,
-                border: Border(top: BorderSide(color: AppColors.borderSubtle)),
-              ),
-              child: Column(
-                children: [
-                  Text('${_photos.length} of 4 photos captured',
-                      style: AppText.caption),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 56,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: kRentalAccent,
-                        disabledBackgroundColor:
-                            kRentalAccent.withValues(alpha: 0.35),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(28)),
-                      ),
-                      onPressed: ready ? _confirm : null,
-                      child: const Text('Confirm handover',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800)),
-                    ),
-                  ),
-                  if (!_ownerToRenter)
-                    TextButton(
-                      onPressed: _goReturn,
-                      child: Text('Preview return',
-                          style: TextStyle(
-                              color: AppColors.primary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800)),
-                    )
-                  else
-                    const SizedBox(height: 8),
-                ],
-              ),
-            ),
-          ],
-        ),
+      appBar: AppBar(
+        backgroundColor: AppColors.scaffoldBg,
+        foregroundColor: AppColors.textPrimary,
+        elevation: 0,
+        title: const Text('Handover check'),
       ),
-    );
-  }
-
-  Widget _photoTile(int i) {
-    final done = _photos.contains(i);
-    return InkWell(
-      borderRadius: BorderRadius.circular(24),
-      // TODO: image_picker camera
-      onTap: () => setState(() => done ? _photos.remove(i) : _photos.add(i)),
-      child: CustomPaint(
-        painter: _Dashed(AppColors.primary, filled: done),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(_labels[i],
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Row(children: [
+              Expanded(child: _tab('Owner to Renter', !widget.isReturn)),
+              const SizedBox(width: 14),
+              Expanded(child: _tab('Renter to Owner', widget.isReturn)),
+            ]),
+            const SizedBox(height: 14),
+            _title('${widget.itemName}: take 4 photos'),
+            const SizedBox(height: 12),
+            GridView.count(
+              crossAxisCount: 2,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              crossAxisSpacing: 14,
+              mainAxisSpacing: 14,
+              childAspectRatio: 1.8,
+              children: [for (var i = 0; i < 4; i++) _photoTile(i)],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              decoration: BoxDecoration(
+                color: AppColors.cardBg,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: AppColors.borderSubtle),
+              ),
+              child: Column(children: [
+                for (var i = 0; i < _checkLabels.length; i++)
+                  CheckboxListTile(
+                    value: _checks.contains(i),
+                    activeColor: AppColors.primary,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(_checkLabels[i],
+                        style: TextStyle(color: AppColors.textPrimary)),
+                    onChanged: (v) => setState(
+                        () => v == true ? _checks.add(i) : _checks.remove(i)),
+                  ),
+              ]),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.primarySoft,
+                borderRadius: BorderRadius.circular(22),
+              ),
+              child: Column(children: [
+                Text("Enter the renter's code",
+                    style: TextStyle(color: AppColors.textPrimary)),
+                TextField(
+                  controller: _otp,
+                  textAlign: TextAlign.center,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
                   style: TextStyle(
                       color: AppColors.textPrimary,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800)),
-              const SizedBox(height: 4),
-              done
-                  ? Icon(Icons.check_circle_rounded,
-                      color: AppColors.primary, size: 20)
-                  : Text('Tap to capture', style: AppText.caption),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _check(String t, bool on, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        child: Row(
-          children: [
-            Container(
-              width: 30,
-              height: 30,
-              decoration: BoxDecoration(
-                color: on ? AppColors.primary : Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                    color: on ? AppColors.primary : AppColors.textFaint,
-                    width: 1.6),
+                      fontSize: 34,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 8),
+                  decoration: const InputDecoration(
+                      border: InputBorder.none, hintText: '••••'),
+                ),
+              ]),
+            ),
+            if (widget.isReturn)
+              TextField(
+                controller: _upi,
+                style: TextStyle(color: AppColors.textPrimary),
+                decoration: const InputDecoration(
+                    labelText: 'Your UPI ID (to receive rent)'),
               ),
-              child: on
-                  ? Icon(Icons.check_rounded,
-                      size: 20, color: AppColors.onPrimary)
-                  : null,
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Text(t,
-                  style: TextStyle(
-                      color: AppColors.textPrimary, fontSize: 17)),
-            ),
           ],
         ),
       ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+              16, 8, 16, 8 + MediaQuery.viewInsetsOf(context).bottom),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('$_count of 4 photos captured', style: AppText.caption),
+            const SizedBox(height: 10),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kRentalAccent,
+                foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(56),
+              ),
+              onPressed: _ready ? _confirm : null,
+              child: Text(_busy
+                  ? 'Verifying...'
+                  : (widget.isReturn ? 'Confirm return' : 'Confirm handover')),
+            ),
+          ]),
+        ),
+      ),
     );
   }
 
-  Widget _toggle(String label, bool on, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(22),
-      child: Container(
-        height: 56,
+  Widget _title(String t) => Text(t,
+      style: TextStyle(
+          color: AppColors.textPrimary,
+          fontSize: 17,
+          fontWeight: FontWeight.w800));
+
+  Widget _tab(String label, bool on) => Container(
+        height: 52,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: on ? AppColors.primary : AppColors.cardBg,
-          borderRadius: BorderRadius.circular(22),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(color: AppColors.primary, width: 1.4),
         ),
         child: Text(label,
             style: TextStyle(
                 color: on ? AppColors.onPrimary : AppColors.textPrimary,
-                fontSize: 16,
                 fontWeight: FontWeight.w800)),
+      );
+
+  Widget _photoTile(int i) {
+    final f = _photos[i];
+    return InkWell(
+      onTap: _busy ? null : () => _takePhoto(i),
+      child: Container(
+        clipBehavior: Clip.antiAlias,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: AppColors.cardBg,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: AppColors.primary, width: 2),
+        ),
+        child: f != null
+            ? Image.file(File(f.path),
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity)
+            : Column(mainAxisSize: MainAxisSize.min, children: [
+                _title(_labels[i]),
+                Text('Tap to capture', style: AppText.caption),
+              ]),
       ),
     );
   }
-}
-
-class _Dashed extends CustomPainter {
-  final Color color;
-  final bool filled;
-  _Dashed(this.color, {this.filled = false});
-
-  @override
-  void paint(Canvas c, Size s) {
-    final rr =
-        RRect.fromRectAndRadius(Offset.zero & s, const Radius.circular(24));
-    if (filled) c.drawRRect(rr, Paint()..color = color.withValues(alpha: 0.10));
-    final p = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.4;
-    for (final m in (Path()..addRRect(rr)).computeMetrics()) {
-      double d = 0;
-      while (d < m.length) {
-        c.drawPath(m.extractPath(d, d + 7), p);
-        d += 12;
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _Dashed o) =>
-      o.color != color || o.filled != filled;
 }

@@ -1,6 +1,6 @@
 class ApiConfig {
-  static const String baseUrl = 'https://zhini.atom8itsolutions.com'; 
-  //static const String baseUrl = 'https://crucial-purifier-canopener.ngrok-free.dev';
+  //static const String baseUrl = 'https://zhini.atom8itsolutions.com'; 
+  static const String baseUrl = 'https://crucial-purifier-canopener.ngrok-free.dev';
   //static const String baseUrl = 'http://192.168.1.6:5000';
 
 
@@ -80,5 +80,6 @@ static String respondBookingUrl(String id) =>
     '$baseUrl/rental/renter?renterMobile=$mobile';
     static String verifyPickupUrl(String id) => '$baseUrl/rental/$id/verify-pickup';
 static String verifyReturnUrl(String id) => '$baseUrl/rental/$id/verify-return';
+static String rateBookingUrl(String id) => '$baseUrl/rental/$id/rate';
 
 }

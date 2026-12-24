@@ -513,6 +513,7 @@ class _RentalScreenState extends State<RentalScreen> {
           p.depositAmount,
           '',
           const Alignment(0, 0),
+          id: p.id,
           images: p.images,
           description: p.description,
           condition: p.condition,
