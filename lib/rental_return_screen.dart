@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'theme/app_theme.dart';
 import 'rental_search_screen.dart';
-import 'rental_rating_screen.dart';
 
 class RentalReturnScreen extends StatefulWidget {
   final String itemName;
@@ -159,13 +158,7 @@ class _RentalReturnScreenState extends State<RentalReturnScreen> {
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(28)),
                   ),
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => RentalRatingScreen(
-                          itemName: widget.itemName, owner: widget.owner),
-                    ),
-                  ),
+                                    onPressed: () => Navigator.pop(context),
                   child: const Text('Confirm return',
                       style: TextStyle(
                           color: Colors.white,
