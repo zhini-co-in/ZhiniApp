@@ -9,6 +9,7 @@ import 'services/device_id_service.dart';
 import 'theme/app_theme.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'package:http_parser/http_parser.dart';
+import 'widgets/discard_guard.dart';
 
 class VerifyIdentityScreen extends StatefulWidget {
   final String mobileNumber, name, address, pincode, homeName;
@@ -361,9 +362,16 @@ bool _addressUploaded = Hive.box('session').get('hasAddressProof', defaultValue:
       ),
     );
   }
-
-  @override
+    @override
   Widget build(BuildContext context) {
+    return DiscardGuard(
+      busy: _uploading,
+      hasChanges: () => _idFile != null || _addressFile != null,
+      child: _buildScreen(context),
+    );
+  }
+
+  Widget _buildScreen(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.scaffoldBg,
       appBar: AppBar(

@@ -100,6 +100,7 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
       }
 
       final order = body['data'];
+      debugPrint('🔑 ${order['keyId']}');
       _razorpay.open({
         'key': order['keyId'],
         'order_id': order['razorpayOrderId'],

@@ -442,11 +442,11 @@ class _DeviceDetailsScreenState extends State<DeviceDetailsScreen> {
       color = AppColors.danger;
       icon = Icons.gpp_bad_outlined;
       label = 'No Warranty';
-    } else if (expiry.isAfter(DateTime.now())) {
-      final soon = expiry.difference(DateTime.now()).inDays <= 30;
-      color = soon ? AppColors.warning : AppColors.success;
-      icon = Icons.verified_user_rounded;
-      label = soon ? 'Expiring Soon' : 'Warranty Active';
+    } else if (WarrantyUtils.daysUntil(expiry) >= 0) {
+      final soon = WarrantyUtils.soonLabel(expiry);
+      color = soon != null ? WarrantyUtils.soonColor(expiry) : AppColors.success;
+      icon = soon != null ? Icons.access_time_rounded : Icons.verified_user_rounded;
+      label = soon ?? 'Warranty Active';
     } else {
       color = AppColors.danger;
       icon = Icons.gpp_bad_outlined;

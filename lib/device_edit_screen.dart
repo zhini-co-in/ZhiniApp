@@ -6,6 +6,7 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'theme/app_theme.dart';
 import 'theme/theme_controller.dart';
 import 'utils/warranty_utils.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 
 class DeviceEditData {
   String product;
@@ -110,9 +111,13 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
     _shopWarranty = TextEditingController(text: d.shopWarranty);
     _model = TextEditingController(text: d.model);
     _serial = TextEditingController(text: d.serial);
-    _warranty.addListener(() {
-      if (mounted) setState(() {}); // refresh warranty status live
-    });
+for (final c in [
+  _product, _brand, _warranty, _shop, _shopWarranty, _model, _serial
+]) {
+  c.addListener(() {
+    if (mounted) setState(() {}); // refresh warranty status + unsaved check
+  });
+}
     _card = d.warrantyCard;
     _mainPhoto = widget.photoFile;
     _extras = List<File>.from(d.extraPhotos);
@@ -256,6 +261,46 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
       }
     });
   }
+  bool get _hasChanges {
+  final d = widget.initial;
+  bool changed(TextEditingController c, String old) =>
+      c.text.trim() != old.trim();
+
+  return changed(_product, d.product) ||
+      changed(_brand, d.brand) ||
+      changed(_warranty, d.warranty) ||
+      changed(_shop, d.shop) ||
+      changed(_shopWarranty, d.shopWarranty) ||
+      changed(_model, d.model) ||
+      changed(_serial, d.serial) ||
+      _card != d.warrantyCard ||
+      _cardRemoved ||
+      _mainPhoto != widget.photoFile ||
+      !listEquals(_extras, d.extraPhotos) ||
+      _removedUrls.isNotEmpty;
+}
+
+Future<bool> _confirmDiscard() async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Discard changes?'),
+      content: const Text(
+          'You have unsaved changes. Are you sure you want to discard them?'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Keep Editing'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text('Discard', style: TextStyle(color: AppColors.danger)),
+        ),
+      ],
+    ),
+  );
+  return result == true;
+}
 
   Future<void> _save() async {
     if (_saving || _scanningCard) return;
@@ -373,10 +418,11 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
       color = AppColors.danger;
       icon = Icons.gpp_bad_outlined;
       label = 'No warranty';
-    } else if (expiry.isAfter(DateTime.now())) {
-      color = AppColors.success;
-      icon = Icons.verified_user_rounded;
-      label = 'Warranty active';
+    } else if (WarrantyUtils.daysUntil(expiry) >= 0) {
+      final soon = WarrantyUtils.soonLabel(expiry);
+      color = soon != null ? WarrantyUtils.soonColor(expiry) : AppColors.success;
+      icon = soon != null ? Icons.access_time_rounded : Icons.verified_user_rounded;
+      label = soon ?? 'Warranty active';
     } else {
       color = AppColors.danger;
       icon = Icons.gpp_bad_outlined;
@@ -871,9 +917,20 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
       ),
     );
   }
-
-  @override
+    @override
   Widget build(BuildContext context) {
+    return PopScope<Object?>(
+      canPop: !_hasChanges && !_saving,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop || _saving) return;
+        final discard = await _confirmDiscard();
+        if (discard && context.mounted) Navigator.pop(context);
+      },
+      child: _buildScreen(context),
+    );
+  }
+
+  Widget _buildScreen(BuildContext context) {
     return ValueListenableBuilder<bool>(
       valueListenable: ThemeController.notifier,
       builder: (context, _, __) => Scaffold(
@@ -889,7 +946,7 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
                     IconButton(
                       icon: Icon(Icons.arrow_back_rounded,
                           color: AppColors.textPrimary),
-                      onPressed: () => Navigator.pop(context),
+                      onPressed: () => Navigator.maybePop(context),
                     ),
                     Expanded(
                       child: Text(widget.title,
@@ -973,8 +1030,8 @@ class _DeviceEditScreenState extends State<DeviceEditScreen> {
                   child: Row(children: [
                     Expanded(
                       child: OutlinedButton(
-                        onPressed:
-                            _saving ? null : () => Navigator.pop(context),
+  onPressed:
+      _saving ? null : () => Navigator.maybePop(context),
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(vertical: 16),
                           side: BorderSide(color: AppColors.primaryBorder),

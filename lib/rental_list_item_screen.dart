@@ -9,6 +9,7 @@ import 'services/device_id_service.dart';
 import 'theme/app_theme.dart';
 import 'rental_catalog.dart';
 import 'in_app_camera.dart';
+import 'widgets/discard_guard.dart';
 
 class RentalListItemScreen extends StatefulWidget {
   final String? homeId;
@@ -36,12 +37,27 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
   String _category = '';
   String _condition = 'Like new';
   String _size = 'Small (fits a bag)';
-  DateTime _from = DateTime.now();
-  DateTime _to = DateTime.now().add(const Duration(days: 7));
+  DateTime _from = DateUtils.dateOnly(DateTime.now());
+DateTime _to = DateUtils.dateOnly(DateTime.now().add(const Duration(days: 7)));
   // Onnu illa rendum select pannalam
   final Set<String> _handover = {'SELF_PICKUP'};
   final List<XFile?> _photos = [null, null, null, null];
   bool _saving = false;
+    late final DateTime _initialFrom;
+  late final DateTime _initialTo;
+  String _defaultCategory = '';
+
+  bool get _hasChanges =>
+      [_title, _weight, _perDay, _perHour, _deposit, _description]
+          .any((c) => c.text.trim().isNotEmpty) ||
+      _category != _defaultCategory ||
+      _condition != _conditions.first ||
+      _size != _sizes.first ||
+      _from != _initialFrom ||
+      _to != _initialTo ||
+      _handover.length != 1 ||
+      !_handover.contains('SELF_PICKUP') ||
+      _photos.any((p) => p != null);
 
   // Rendum select pannirundha 'BOTH'
   String get _handoverType =>
@@ -55,14 +71,19 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
         }
       });
 
-  @override
+        @override
   void initState() {
     super.initState();
+    _initialFrom = _from;
+    _initialTo = _to;
     RentalCatalogService.load().then((list) {
       if (!mounted) return;
       setState(() {
         _cats = list;
-        if (list.isNotEmpty && _category.isEmpty) _category = list.first.name;
+        if (list.isNotEmpty && _category.isEmpty) {
+          _category = list.first.name;
+          _defaultCategory = _category;
+        }
       });
     });
   }
@@ -236,6 +257,14 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return DiscardGuard(
+      busy: _saving,
+      hasChanges: () => _hasChanges,
+      child: _buildScreen(context),
+    );
+  }
+
+  Widget _buildScreen(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.scaffoldBg,
       appBar: AppBar(
@@ -535,11 +564,17 @@ class _RentalListItemScreenState extends State<RentalListItemScreen> {
                 color: on ? AppColors.primary : AppColors.borderSubtle,
                 width: on ? 1.8 : 1.2),
           ),
-          child: Text(label,
-              style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800)),
+         child: Padding(
+  padding: const EdgeInsets.symmetric(horizontal: 6),
+  child: FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Text(label,
+        style: TextStyle(
+            color: AppColors.textPrimary,
+            fontSize: 13,
+            fontWeight: FontWeight.w800)),
+  ),
+),
         ),
       );
 }

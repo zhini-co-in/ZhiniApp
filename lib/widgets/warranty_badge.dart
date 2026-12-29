@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../constants/app_strings.dart';
 import '../theme/app_theme.dart';
+import '../utils/warranty_utils.dart'; // puthusa add
 
 class WarrantyBadge extends StatelessWidget {
   final DateTime? expiry;
@@ -21,16 +22,17 @@ class WarrantyBadge extends StatelessWidget {
       );
     }
 
-    final now = DateTime.now();
+    // ===== puthu code inga start =====
     Color color;
     IconData icon;
     String title;
     String subtitle;
 
-    if (expiry!.isAfter(now)) {
-      color = AppColors.lightSuccess;
-      icon = Icons.verified_user_rounded;
-      title = AppStrings.warrantyActive;
+    if (WarrantyUtils.daysUntil(expiry!) >= 0) {
+      final soon = WarrantyUtils.soonLabel(expiry);
+      color = soon != null ? WarrantyUtils.soonColor(expiry!) : AppColors.lightSuccess;
+      icon = soon != null ? Icons.access_time_rounded : Icons.verified_user_rounded;
+      title = soon ?? AppStrings.warrantyActive;
       subtitle = AppStrings.validTill(_fmt(expiry!));
     } else {
       color = AppColors.danger;
@@ -38,6 +40,7 @@ class WarrantyBadge extends StatelessWidget {
       title = AppStrings.warrantyExpired;
       subtitle = AppStrings.expiredOn(_fmt(expiry!));
     }
+    // ===== puthu code inga end =====
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),

@@ -12,6 +12,41 @@ import '../theme/app_theme.dart';
 
 class WarrantyUtils {
   WarrantyUtils._();
+    /// Calendar days left. 0 = today, negative = expired.
+  static int daysUntil(DateTime expiry) {
+    final e = expiry.toLocal();
+    final n = DateTime.now();
+    return DateTime.utc(e.year, e.month, e.day)
+        .difference(DateTime.utc(n.year, n.month, n.day))
+        .inDays;
+  }
+
+  /// null = not expiring soon (or already expired / no warranty)
+  /// null = not expiring soon (or already expired / no warranty)
+  /// null = not expiring soon (or already expired / no warranty)
+  static String? soonLabel(DateTime? expiry) {
+    if (expiry == null) return null;
+    final days = daysUntil(expiry);
+    if (days < 0 || days > 30) return null;
+    if (days == 0) return 'Expires today';
+
+    final String left;
+    if (days <= 5) {
+      left = '$days day${days == 1 ? '' : 's'}';
+    } else if (days <= 7) {
+      left = '1 week';
+    } else if (days <= 14) {
+      left = '2 weeks';
+    } else if (days <= 21) {
+      left = '3 weeks';
+    } else {
+      left = '4 weeks';
+    }
+    return 'Expiring soon · $left remaining';
+  }
+
+  static Color soonColor(DateTime expiry) =>
+      daysUntil(expiry) <= 7 ? AppColors.danger : AppColors.warning;
 
   static const Set<String> _noWarranty = {
     '', 'n/a', 'na', 'none', 'nil', 'null', 'unknown',
@@ -105,16 +140,17 @@ class WarrantyUtils {
   }
 
   /// True if [warranty] is still active as of [referenceDate] (default: now).
-  static bool isActive(String? warranty, {DateTime? referenceDate}) {
+   static bool isActive(String? warranty, {DateTime? referenceDate}) {
     final expiry = parseExpiry(warranty, referenceDate: referenceDate);
-    return expiry != null && expiry.isAfter(referenceDate ?? DateTime.now());
+    if (expiry == null) return false;
+    final n = referenceDate ?? DateTime.now();
+    return !expiry.isBefore(DateTime(n.year, n.month, n.day));
   }
 
-  /// Days remaining until expiry (negative = already expired).
   static int? daysLeft(String? warranty, {DateTime? createdAt, DateTime? now}) {
     final expiry = parseExpiry(warranty, referenceDate: createdAt);
     if (expiry == null) return null;
-    return expiry.difference(now ?? DateTime.now()).inDays;
+    return now == null ? daysUntil(expiry) : expiry.difference(now).inDays;
   }
 
   /// (label, color, icon) status pill — used by the Room detail screen.

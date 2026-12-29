@@ -83,8 +83,10 @@ class _RentalScreenState extends State<RentalScreen> {
   List<_Product> _products = [];
 
   List<_Product> get _filtered => _products
-      .where((p) => _category == null || p.category == _category)
-      .toList();
+    .where((p) =>
+        _category == null ||
+        p.category.toLowerCase().contains(_category!.toLowerCase()))
+    .toList();
 
   // ── Selected home ──
   String? get _homeId => selectedHomeNotifier.value ?? widget.homeId;
@@ -269,13 +271,13 @@ class _RentalScreenState extends State<RentalScreen> {
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
                     itemCount: items.length,
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 14,
-                      mainAxisExtent: 235,
-                    ),
+                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+  crossAxisCount: 2,
+  crossAxisSpacing: 14,
+  mainAxisSpacing: 14,
+  mainAxisExtent:
+      142 + MediaQuery.textScalerOf(context).scale(95),
+),
                     itemBuilder: (_, i) => _itemCard(items[i]),
                   ),
               ],
@@ -405,8 +407,12 @@ class _RentalScreenState extends State<RentalScreen> {
           children: [
             Icon(Icons.search_rounded, color: AppColors.textMuted),
             const SizedBox(width: 12),
-            Text('Search drill, ladder, camera...',
-                style: TextStyle(color: AppColors.textFaint, fontSize: 15)),
+            Expanded(
+  child: Text('Search drill, ladder, camera...',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(color: AppColors.textFaint, fontSize: 15)),
+),
           ],
         ),
       ),
@@ -486,12 +492,15 @@ class _RentalScreenState extends State<RentalScreen> {
           children: [
             Icon(icon, color: AppColors.primary, size: 24),
             const SizedBox(height: 8),
-            Text(label,
-                maxLines: 1,
-                style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700)),
+            FittedBox(
+  fit: BoxFit.scaleDown,
+  child: Text(label,
+      maxLines: 1,
+      style: TextStyle(
+          color: AppColors.primary,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700)),
+),
           ],
         ),
       ),

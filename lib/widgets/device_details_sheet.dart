@@ -77,10 +77,10 @@ class DeviceEntry {
   DateTime? get expiry =>
       WarrantyUtils.parseExpiry(raw['warranty']?.toString(), referenceDate: createdAt);
 
-  bool get isUnderWarranty => expiry != null && expiry!.isAfter(DateTime.now());
-  bool get isExpired => expiry != null && !expiry!.isAfter(DateTime.now());
+    bool get isUnderWarranty => expiry != null && WarrantyUtils.daysUntil(expiry!) >= 0;
+    bool get isExpired => expiry != null && WarrantyUtils.daysUntil(expiry!) < 0;
   bool get warrantyUnknown => expiry == null;
-  bool get isAttention => expiry != null && expiry!.difference(DateTime.now()).inDays <= 30;
+  bool get isAttention => expiry != null && WarrantyUtils.daysUntil(expiry!) <= 30;
 
   bool get isServiceDue {
     if (raw['serviceDue'] == true) return true;
@@ -118,37 +118,38 @@ class DeviceWarrantyIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = entry;
+    final soon = WarrantyUtils.soonLabel(e.expiry);
+    final IconData icon;
+    final Color color;
+    final String label;
+
     if (e.warrantyUnknown) {
-      return const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.gpp_bad_outlined, size: 16, color: AppColors.danger),
-          SizedBox(width: 4),
-          Text('No warranty',
-              style: TextStyle(color: AppColors.danger, fontSize: 11.5, fontWeight: FontWeight.w600)),
-        ],
-      );
+      icon = Icons.gpp_bad_outlined;
+      color = AppColors.danger;
+      label = 'No warranty';
+    } else if (e.isExpired) {
+      icon = Icons.gpp_bad_outlined;
+      color = AppColors.danger;
+      label = 'Warranty expired';
+    } else if (soon != null) {
+      icon = Icons.access_time_rounded;
+      color = WarrantyUtils.soonColor(e.expiry!);
+      label = soon;
+    } else {
+      icon = Icons.verified_user_rounded;
+      color = AppColors.lightSuccess;
+      label = 'Warranty active';
     }
-    if (e.isUnderWarranty) {
-      return const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.verified_user_rounded, size: 16, color: AppColors.lightSuccess),
-          SizedBox(width: 4),
-          Text('Warranty active',
-              style: TextStyle(
-                  color: AppColors.lightSuccess, fontSize: 11.5, fontWeight: FontWeight.w600)),
-        ],
-      );
-    }
-    return const Row(
+
+    return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(Icons.gpp_bad_outlined, size: 16, color: AppColors.danger),
-        SizedBox(width: 4),
-        Text('Warranty expired',
-            style: TextStyle(
-                color: AppColors.danger, fontSize: 11.5, fontWeight: FontWeight.w600)),
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(label,
+              style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w600)),
+        ),
       ],
     );
   }

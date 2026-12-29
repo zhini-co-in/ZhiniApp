@@ -67,7 +67,6 @@ class _WarrantyVaultScreenState extends State<WarrantyVaultScreen> {
   // ---------------------------------------------------------------------
   List<_VaultItem> _collect() {
     final out = <_VaultItem>[];
-    final now = DateTime.now();
 
     for (final h in _homeBox.values) {
       final home = h.toMap();
@@ -96,12 +95,12 @@ class _WarrantyVaultScreenState extends State<WarrantyVaultScreen> {
             referenceDate: DateTime.tryParse(item['createdAt']?.toString() ?? ''),
           );
 
-          _WStatus status;
+                    _WStatus status;
           if (expiry == null) {
             status = _WStatus.none;
-          } else if (!expiry.isAfter(now)) {
+          } else if (WarrantyUtils.daysUntil(expiry) < 0) {
             status = _WStatus.expired;
-          } else if (expiry.difference(now).inDays <= 30) {
+          } else if (WarrantyUtils.daysUntil(expiry) <= 30) {
             status = _WStatus.expiring;
           } else {
             status = _WStatus.active;

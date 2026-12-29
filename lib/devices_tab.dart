@@ -18,6 +18,7 @@ import 'utils/devices_filter_bus.dart';
 import 'widgets/device_details_sheet.dart';
 import 'services/location_helper.dart';
 import 'widgets/my_rental_devices.dart';
+import 'utils/warranty_utils.dart';
 
 class DevicesTab extends StatefulWidget {
   final String mobileNumber;
@@ -308,7 +309,6 @@ class _DevicesTabState extends State<DevicesTab> {
         icon: const Icon(Icons.more_vert_rounded, color: AppColors.textMuted, size: 18),
         color: AppColors.cardBg,
         onSelected: (value) {
-          if (value == 'edit') showDeviceEditDialog(context, e, onChanged: _refreshView);
           if (value == 'service') {
             showDeviceServiceSheet(context, e,
                 mobileNumber: widget.mobileNumber, name: widget.name);
@@ -316,7 +316,6 @@ class _DevicesTabState extends State<DevicesTab> {
           if (value == 'delete') confirmRemoveDevice(context, e, onChanged: _refreshView);
         },
         itemBuilder: (context) => [
-          entry('edit', Icons.edit_outlined, AppColors.primary, AppStrings.edit, AppColors.textPrimary),
           entry('service', Icons.build_rounded, AppColors.primary, AppStrings.findService,
               AppColors.textPrimary),
           entry('delete', Icons.delete_outline, AppColors.danger, AppStrings.remove, AppColors.danger),
@@ -501,8 +500,8 @@ class _DevicesTabState extends State<DevicesTab> {
     switch (key) {
       case 'active':
         return e.isUnderWarranty;
-      case 'expiring':
-        return e.isUnderWarranty && e.expiry!.difference(DateTime.now()).inDays <= 30;
+            case 'expiring':
+        return e.isUnderWarranty && WarrantyUtils.daysUntil(e.expiry!) <= 30;
       case 'expired':
         return e.isExpired;
       case 'unknown':

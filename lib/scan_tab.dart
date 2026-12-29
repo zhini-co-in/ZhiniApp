@@ -1071,17 +1071,17 @@ class _ScanTabState extends State<ScanTab> {
       );
     }
     // Active -> green icon + "Warranty active"
-    if (expiry.isAfter(DateTime.now())) {
+    if (WarrantyUtils.daysUntil(expiry) >= 0) {
+      final soon = WarrantyUtils.soonLabel(expiry);
+      final color = soon != null ? WarrantyUtils.soonColor(expiry) : AppColors.success;
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.verified_user_rounded, size: 16, color: AppColors.success),
+          Icon(soon != null ? Icons.access_time_rounded : Icons.verified_user_rounded,
+              size: 16, color: color),
           const SizedBox(width: 4),
-          Text('Warranty active',
-              style: TextStyle(
-                  color: AppColors.success,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600)),
+          Text(soon ?? 'Warranty active',
+              style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w600)),
         ],
       );
     }
@@ -1247,16 +1247,16 @@ class _ScanTabState extends State<ScanTab> {
                     child: GestureDetector(
                       onTap: _capturing ? null : _pickFromGallery,
                       child: Container(
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.45),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white70, width: 1.2),
-                        ),
-                        child: const Icon(Icons.photo_library_outlined,
-                            color: Colors.white, size: 24),
-                      ),
+  width: 60,
+  height: 60,
+  decoration: BoxDecoration(
+    color: Colors.black.withValues(alpha: 0.45),
+    borderRadius: BorderRadius.circular(16),
+    border: Border.all(color: Colors.white70, width: 1.2),
+  ),
+  child: const Icon(Icons.photo_library_outlined,
+      color: Colors.white, size: 32),
+),
                     ),
                   ),
                 ),
