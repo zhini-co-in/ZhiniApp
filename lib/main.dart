@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'models/home_model.dart';
 import 'splash_screen.dart';
@@ -12,6 +11,8 @@ import 'theme/theme_controller.dart';
 import 'theme/app_theme.dart';
 import 'theme/text_scale_controller.dart';
 import 'package:flutter/services.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'services/session_manager.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,28 +23,6 @@ void main() async {
     options: DefaultFirebaseOptions.currentPlatform,
   );
 
-  // TEMP DIAGNOSTIC
-  try {
-    final settings = await FirebaseMessaging.instance.requestPermission(
-      alert: true,
-      badge: true,
-      sound: true,
-    );
-    debugPrint('PUSH permission: ${settings.authorizationStatus}');
-
-    String? apns;
-    for (int i = 0; i < 10 && apns == null; i++) {
-      apns = await FirebaseMessaging.instance.getAPNSToken();
-      if (apns == null) await Future.delayed(const Duration(seconds: 1));
-    }
-    debugPrint('PUSH APNS token: $apns');
-
-    final fcm = await FirebaseMessaging.instance.getToken();
-    debugPrint('PUSH FCM token: $fcm');
-  } catch (e) {
-    debugPrint('PUSH check error: $e');
-  }
-
   LogService.instance.init(); // Phase 2
   //await PushService.instance.init();   // Phase 3
   await availableCameras();
@@ -52,6 +31,14 @@ void main() async {
   Hive.registerAdapter(HomeModelAdapter());
   await Hive.openBox<HomeModel>('homes');
   await Hive.openBox('session');
+
+  // fresh install -> pazhaya login clear
+  final session = Hive.box('session');
+  if (session.isEmpty && Hive.box<HomeModel>('homes').isEmpty) {
+    await FirebaseAuth.instance.signOut();
+    await SessionManager.clearSession();
+  }
+  await session.put('installed', true);
 
   await ThemeController.load(); // saved Light / Dark mode
   await TextScaleController.init();

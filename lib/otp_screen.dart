@@ -17,6 +17,7 @@ import 'services/log_service.dart';
 import 'services/api_client.dart';
 import 'webview_screen.dart';
 import 'widgets/zhini_logo.dart';
+import 'services/notification_permission.dart';
 // Phase 3:
 // import 'services/push_service.dart';
 
@@ -242,6 +243,8 @@ class _OtpScreenState extends State<OtpScreen> {
   //                     background on submit) : AddressScreen
   // ---------------------------------------------------------------------
   Future<void> _checkExistingUserAndNavigate() async {
+    await askNotificationPermission(); // puthusa add
+    if (!mounted) return; 
     final plainMobile = ApiConfig.stripCountryCode(widget.phoneNumber);
     final url = ApiConfig.submissionSearchWith(plainMobile);
     debugPrint('🔍 Checking existing user: $url');

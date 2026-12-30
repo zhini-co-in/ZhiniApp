@@ -32,10 +32,12 @@
         <package android:name="com.whatsapp"/>
     </queries>
 
-    <application
+        <application
         android:label="ZHINI"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"

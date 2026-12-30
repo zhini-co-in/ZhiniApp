@@ -8,6 +8,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'constants/api_config.dart';
 import 'services/device_id_service.dart';
+import 'package:flutter/services.dart';
+import 'package:image/image.dart' as imglib;
 
 class RentalReviewScreen extends StatefulWidget {
   final RentalListing item;
@@ -101,14 +103,39 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
 
       final order = body['data'];
       debugPrint('🔑 ${order['keyId']}');
-      _razorpay.open({
+                  final data = await rootBundle.load('assets/Zhini_Icon1.png');
+      final src = imglib.decodePng(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes))!;
+      final small = imglib.copyResize(src,
+          width: 256, height: 256, interpolation: imglib.Interpolation.average);
+      final canvas = imglib.Image(width: 256, height: 256);
+      imglib.fill(canvas, color: imglib.ColorRgb8(30, 42, 90)); // background color
+      imglib.compositeImage(canvas, small);
+      final logoBase64 = base64Encode(imglib.encodePng(canvas));
+            _razorpay.open({
         'key': order['keyId'],
         'order_id': order['razorpayOrderId'],
         'amount': order['amountPaise'],
         'currency': order['currency'],
-        'name': 'ZHINI',
+                'name': 'ZHINI',
+        'image': 'data:image/png;base64,$logoBase64',
         'description': widget.item.name,
         'prefill': {'contact': mobile},
+        // UPI mattum kaatum
+        'config': {
+          'display': {
+            'blocks': {
+              'upi': {
+                'name': 'Pay using UPI',
+                'instruments': [
+                  {'method': 'upi'}
+                ],
+              },
+            },
+            'sequence': ['block.upi'],
+            'preferences': {'show_default_blocks': false},
+          },
+        },
       });
     } catch (e) {
       debugPrint('❌ pay error: $e');

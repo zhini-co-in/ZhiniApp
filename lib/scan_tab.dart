@@ -60,9 +60,13 @@ class ScanTab extends StatefulWidget {
   State<ScanTab> createState() => _ScanTabState();
 }
 
-class _ScanTabState extends State<ScanTab> {
+class _ScanTabState extends State<ScanTab> with WidgetsBindingObserver {
   CameraController? _cameraController;
   bool _isCameraReady = false;
+    String? _cameraError;
+  bool _permissionDenied = false;
+  bool _openingCamera = false;
+  bool _wentToSettings = false;
 
   // ---- Result from the backend AI (no local ML anymore) ----
   String? _resultLabel; // product
@@ -143,38 +147,67 @@ class _ScanTabState extends State<ScanTab> {
   bool _reviewing = false;
   bool _manualRequested = false; // user chose "Add manually" in failed dialog
 
-  @override
+    @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _currentHomeId = widget.homeId;
     WidgetsBinding.instance.addPostFrameCallback((_) => _openCameraView());
   }
 
+  // Settings-la permission kuduthutu thirumbi vandha, camera auto-va open aagum
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _wentToSettings) {
+      _wentToSettings = false;
+      _openCameraView();
+    }
+  }
+
   Future<void> _openCameraView() async {
+    if (!mounted || _openingCamera || _isCameraReady) return;
+    _openingCamera = true;
+    setState(() => _cameraError = null);
+    CameraController? controller;
     try {
       final cameras = await availableCameras();
       final backCamera = cameras.firstWhere(
         (c) => c.lensDirection == CameraLensDirection.back,
         orElse: () => cameras.first,
       );
-      _cameraController = CameraController(
+      controller = CameraController(
         backCamera,
         ResolutionPreset.medium,
         enableAudio: false,
       );
-      await _cameraController!.initialize();
-      await _cameraController!
-          .lockCaptureOrientation(DeviceOrientation.portraitUp);
-      if (!mounted) return;
-      setState(() => _isCameraReady = true);
-
+      await controller.initialize();
+      await controller.lockCaptureOrientation(DeviceOrientation.portraitUp);
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() {
+        _cameraController = controller;
+        _isCameraReady = true;
+      });
       _startLiveCountdown();
     } catch (e) {
       debugPrint('Camera init error: $e');
-      _showSnack(AppStrings.couldNotOpenCamera);
+      await controller?.dispose();
+      if (!mounted) return;
+      final denied =
+          e is CameraException && e.code.startsWith('CameraAccess');
+      setState(() {
+        _permissionDenied = denied;
+        _cameraError = denied
+            ? 'Camera access is needed to scan your appliance. '
+                'Please allow camera permission to continue.'
+            : AppStrings.couldNotOpenCamera;
+      });
+    } finally {
+      _openingCamera = false;
     }
   }
-
   // ---------------------------------------------------------------------
   // SCAN — take a photo and send it straight to the backend AI endpoint.
   // ---------------------------------------------------------------------
@@ -1102,6 +1135,7 @@ class _ScanTabState extends State<ScanTab> {
 
   @override
   void dispose() {
+        WidgetsBinding.instance.removeObserver(this);
     _liveTimer?.cancel();
     _reviewTimer?.cancel();
     _cameraController?.dispose();
@@ -1121,9 +1155,6 @@ class _ScanTabState extends State<ScanTab> {
     return start < end ? _nearbyServices.sublist(start, end) : [];
   }
 
-  // ---------------------------------------------------------------------
-  // BUILD
-  // ---------------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
     return PopScope(
@@ -1133,12 +1164,80 @@ class _ScanTabState extends State<ScanTab> {
       },
       child: Scaffold(
         backgroundColor: AppColors.scaffoldBg,
-        body: !_isCameraReady || _cameraController == null
-            ? Center(
-                child: CircularProgressIndicator(color: AppColors.primary))
-            : _showDetectedCard
-                ? _buildDetectedCard()
-                : _buildCameraView(),
+        body: _showDetectedCard
+            ? _buildDetectedCard()
+            : _cameraError != null
+                ? _buildCameraError()
+                : !_isCameraReady
+                    ? Center(
+                        child: CircularProgressIndicator(
+                            color: AppColors.primary))
+                                        : _buildCameraView(),
+      ),
+    );
+  }
+
+  Widget _buildCameraError() {
+    return SafeArea(
+      child: Stack(
+        children: [
+          Positioned(
+            top: 4,
+            left: 4,
+            child: IconButton(
+              onPressed: () => widget.onBack?.call(),
+              icon: Icon(Icons.arrow_back, color: AppColors.textPrimary),
+            ),
+          ),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.no_photography_outlined,
+                      size: 64, color: AppColors.primary),
+                  const SizedBox(height: 16),
+                  Text(
+                    _permissionDenied
+                        ? 'Camera permission required'
+                        : 'Camera unavailable',
+                    style: AppText.dialogTitle,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _cameraError!,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        color: AppColors.textSecondary, fontSize: 14),
+                  ),
+                  const SizedBox(height: 24),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary),
+                    onPressed: _openCameraView,
+                    child: Text(
+                        _permissionDenied ? 'Allow camera' : 'Try again',
+                        style: TextStyle(color: AppColors.onPrimary)),
+                  ),
+                  if (_permissionDenied)
+                    TextButton(
+                      onPressed: () async {
+                        _wentToSettings = true;
+                        await Geolocator.openAppSettings();
+                      },
+                      child: const Text('Open settings'),
+                    ),
+                  TextButton(
+                    onPressed: _openManualAdd,
+                    child: const Text('Add manually instead'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

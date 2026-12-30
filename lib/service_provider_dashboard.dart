@@ -10,6 +10,7 @@ import 'widgets/theme_mode_toggle.dart';
 import 'edit_provider_profile_screen.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'theme/theme_controller.dart';
+import 'services/local_data.dart';
 
 // ===========================================================================
 // SHELL — Home / Jobs / Customers / Profile
@@ -199,7 +200,9 @@ Widget _buildDashboard(BuildContext context) {
       ),
     );
 
-    if (confirm == true && mounted) {
+        if (confirm == true && mounted) {
+      await clearLocalData(); // sign out + local data remove
+      if (!mounted) return;
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(builder: (_) => const LoginScreen()),

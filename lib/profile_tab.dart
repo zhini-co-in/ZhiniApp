@@ -44,6 +44,7 @@ import 'utils/home_box_utils.dart';
 import 'verify_identity_screen.dart';
 import 'utils/selected_home_bus.dart';
 import 'widgets/discard_guard.dart';
+import 'services/local_data.dart';
 
 // Optional, backend-fed extras. Leave null/default until you have a real
 // source for them — the UI degrades gracefully either way.
@@ -915,11 +916,8 @@ Future<void> _submitFeedback(int rating, String feedback) async {
       confirmLabel: AppStrings.logOut,
     );
     if (confirm != true) return;
-    selectedHomeNotifier.value = null;
-    ApiClient.reset();
-    await FirebaseAuth.instance.signOut();
-    await SessionManager.clearSession();
-    await Hive.box<HomeModel>('homes').clear();
+
+    await clearLocalData(); // ellaa local data-um remove
 
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
@@ -1047,12 +1045,7 @@ if (!confirm || !mounted) return;
     } catch (e) {
       debugPrint('Firebase user delete skipped: $e');
     }
-
-selectedHomeNotifier.value = null;
-    ApiClient.reset();
-    await FirebaseAuth.instance.signOut();
-    await SessionManager.clearSession();
-    await Hive.box<HomeModel>('homes').clear();
+        await clearLocalData();
 
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
