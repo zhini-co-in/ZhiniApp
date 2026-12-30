@@ -71,24 +71,32 @@ class _RentalHandoverScreenState extends State<RentalHandoverScreen> {
     try {
       final token = await FirebaseAuth.instance.currentUser?.getIdToken();
       final upi = _upi.text.trim();
-      final res = await http
-          .post(
-            Uri.parse(widget.isReturn
-                ? ApiConfig.verifyReturnUrl(widget.bookingId)
-                : ApiConfig.verifyPickupUrl(widget.bookingId)),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-              'x-device-id': await DeviceIdService.getDeviceId(),
-              'x-user-phone': widget.ownerMobile,
-            },
-            body: jsonEncode({
-              'otp': _otp.text.trim(),
-              'ownerMobile': widget.ownerMobile,
-              if (widget.isReturn && upi.isNotEmpty) 'ownerUpiId': upi,
-            }),
-          )
-          .timeout(const Duration(seconds: 60));
+
+      final req = http.MultipartRequest(
+        'POST',
+        Uri.parse(widget.isReturn
+            ? ApiConfig.verifyReturnUrl(widget.bookingId)
+            : ApiConfig.verifyPickupUrl(widget.bookingId)),
+      );
+      req.headers.addAll({
+        'Authorization': 'Bearer $token',
+        'x-device-id': await DeviceIdService.getDeviceId(),
+        'x-user-phone': widget.ownerMobile,
+      });
+      req.fields['otp'] = _otp.text.trim();
+      req.fields['ownerMobile'] = widget.ownerMobile;
+      if (widget.isReturn && upi.isNotEmpty) req.fields['ownerUpiId'] = upi;
+
+      // handover -> beforeImages, return -> afterImages
+      final field = widget.isReturn ? 'afterImages' : 'beforeImages';
+      for (final p in _photos.whereType<XFile>()) {
+        req.files.add(await http.MultipartFile.fromPath(field, p.path));
+      }
+
+      final streamed = await req.send().timeout(const Duration(seconds: 90));
+      final res = await http.Response.fromStream(streamed);
+      debugPrint('🤝 handover: ${res.statusCode} ${res.body}');
+
       final data = jsonDecode(res.body);
       if (!mounted) return;
       _snack('${data['message'] ?? 'Could not verify'}');
@@ -123,7 +131,8 @@ class _RentalHandoverScreenState extends State<RentalHandoverScreen> {
               Expanded(child: _tab('Renter to Owner', widget.isReturn)),
             ]),
             const SizedBox(height: 14),
-            _title('${widget.itemName}: take 4 photos'),
+            _title('${widget.itemName}: take 4 '
+    '${widget.isReturn ? 'after' : 'before'} photos'),
             const SizedBox(height: 12),
             GridView.count(
               crossAxisCount: 2,
@@ -194,7 +203,9 @@ class _RentalHandoverScreenState extends State<RentalHandoverScreen> {
           padding: EdgeInsets.fromLTRB(
               16, 8, 16, 8 + MediaQuery.viewInsetsOf(context).bottom),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('$_count of 4 photos captured', style: AppText.caption),
+            Text(
+    '$_count of 4 ${widget.isReturn ? 'after' : 'before'} photos captured',
+    style: AppText.caption),
             const SizedBox(height: 10),
             ElevatedButton(
               style: ElevatedButton.styleFrom(

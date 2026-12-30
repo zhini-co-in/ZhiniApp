@@ -13,6 +13,7 @@ import 'theme/text_scale_controller.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'services/session_manager.dart';
+import 'services/api_client.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,6 +25,7 @@ void main() async {
   );
 
   LogService.instance.init(); // Phase 2
+  ApiClient.initFcm(); // await venaam
   //await PushService.instance.init();   // Phase 3
   await availableCameras();
 

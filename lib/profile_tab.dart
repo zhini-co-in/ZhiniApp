@@ -1661,6 +1661,7 @@ _groupCard([
   void _openAddMemberDialog(Map<String, dynamic> currentHome) {
     String? pickedName;
     String? pickedMobile;
+        String? pickedRelation;
     bool isSubmitting = false;
 
     showDialog(
@@ -1702,7 +1703,8 @@ _groupCard([
               });
             }
 
-            return AlertDialog(
+                        return AlertDialog(
+              scrollable: true,
               backgroundColor: AppColors.cardBg,
               shape: AppDecor.dialogShape,
               title: Text(AppStrings.addMember, style: AppText.dialogTitle),
@@ -1768,6 +1770,25 @@ _groupCard([
                     )
                   else
                     Text(AppStrings.noContactSelected, style: AppText.faintCaption),
+                                      const SizedBox(height: 14),
+                  Text('Relation', style: AppText.caption),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final r in const [
+                        'Spouse', 'Father', 'Mother', 'Son',
+                        'Daughter', 'Brother', 'Sister', 'Other',
+                      ])
+                        ChoiceChip(
+                          label: Text(r),
+                          selected: pickedRelation == r,
+                          onSelected: (_) =>
+                              setDialogState(() => pickedRelation = r),
+                        ),
+                    ],
+                  ),
                 ],
               ),
               actions: [
@@ -1777,11 +1798,15 @@ _groupCard([
                 ),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-                  onPressed: (isSubmitting || pickedName == null || pickedMobile == null)
+                                    onPressed: (isSubmitting ||
+                          pickedName == null ||
+                          pickedMobile == null ||
+                          pickedRelation == null)
                       ? null
                       : () async {
                           setDialogState(() => isSubmitting = true);
-                          await _submitAddMember(currentHome, pickedName!, pickedMobile!);
+                                                    await _submitAddMember(currentHome, pickedName!,
+                              pickedMobile!, pickedRelation!);
                           if (dialogContext.mounted) Navigator.pop(dialogContext);
                         },
                   child: isSubmitting
@@ -1800,7 +1825,8 @@ _groupCard([
     );
   }
 
-  Future<void> _submitAddMember(Map<String, dynamic> currentHome, String name, String newMobile) async {
+    Future<void> _submitAddMember(Map<String, dynamic> currentHome, String name,
+      String newMobile, String relation) async {
     final homeId = currentHome['id']?.toString();
     if (homeId == null) {
       if (mounted) {
@@ -1817,6 +1843,7 @@ _groupCard([
       myMobile: myMobile,
       newName: name,
       newMobile: newMobile,
+            relation: relation,
     );
 
     if (!mounted) return;

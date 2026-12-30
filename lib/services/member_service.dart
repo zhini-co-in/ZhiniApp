@@ -14,26 +14,32 @@ import 'package:flutter/foundation.dart';
 class MemberService {
   static Box<HomeModel> get _homeBox => Hive.box<HomeModel>('homes');
 
-  /// POST addMember — homeId, myMobile, newName, newMobile all required
-  /// server-side (400 if missing, 400 if self-add, 404 if requester/home
-  /// not found, 400 if already a member).
+  /// POST addMember — homeId, myMobile, newName, newMobile, relation all
+  /// required server-side (400 if missing).
   static Future<Map<String, dynamic>> addMember({
     required String homeId,
     required String myMobile,
     required String newName,
     required String newMobile,
+    required String relation,
   }) async {
     try {
       final response = await ApiClient.post(ApiConfig.memberAddUrl, body: {
-  'homeId': homeId, 'myMobile': myMobile,
-  'newName': newName, 'newMobile': newMobile,
-});
+        'homeId': homeId,
+        'myMobile': myMobile,
+        'newName': newName,
+        'newMobile': newMobile,
+        'relation': relation,
+      });
+      debugPrint('👤 Add member: ${response.statusCode} | ${response.body}');
+
       final data = jsonDecode(response.body);
       return {
         'success': response.statusCode == 200 && data['success'] == true,
         'message': data['message']?.toString() ?? 'Could not add member.',
       };
     } catch (e) {
+      debugPrint('❌ Add member error: $e');
       return {'success': false, 'message': 'Network error. Try again.'};
     }
   }

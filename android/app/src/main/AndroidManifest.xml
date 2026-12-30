@@ -30,6 +30,11 @@
         </intent>
         <!-- WhatsApp -->
         <package android:name="com.whatsapp"/>
+                <!-- UPI apps (GPay, PhonePe, Paytm) -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="upi"/>
+        </intent>
     </queries>
 
         <application

@@ -112,29 +112,23 @@ class _RentalReviewScreenState extends State<RentalReviewScreen> {
       imglib.fill(canvas, color: imglib.ColorRgb8(30, 42, 90)); // background color
       imglib.compositeImage(canvas, small);
       final logoBase64 = base64Encode(imglib.encodePng(canvas));
-            _razorpay.open({
+                  _razorpay.open({
         'key': order['keyId'],
         'order_id': order['razorpayOrderId'],
         'amount': order['amountPaise'],
         'currency': order['currency'],
-                'name': 'ZHINI',
+        'name': 'ZHINI',
         'image': 'data:image/png;base64,$logoBase64',
         'description': widget.item.name,
         'prefill': {'contact': mobile},
-        // UPI mattum kaatum
-        'config': {
-          'display': {
-            'blocks': {
-              'upi': {
-                'name': 'Pay using UPI',
-                'instruments': [
-                  {'method': 'upi'}
-                ],
-              },
-            },
-            'sequence': ['block.upi'],
-            'preferences': {'show_default_blocks': false},
-          },
+        // UPI mattum
+        'method': {
+          'upi': true,
+          'card': false,
+          'netbanking': false,
+          'wallet': false,
+          'emi': false,
+          'paylater': false,
         },
       });
     } catch (e) {
