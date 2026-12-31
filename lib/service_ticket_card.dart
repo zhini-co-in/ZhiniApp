@@ -9,6 +9,7 @@ import 'job_detail_screen.dart';
 import 'services/ticket_service.dart';
 import 'utils/whatsapp_share.dart';
 import 'utils/manual_ticket_store.dart';
+import 'widgets/rating_sheet.dart';
 
 // ---------------------------------------------------------------------
 // MODEL
@@ -356,6 +357,11 @@ class _IncomingTicketsSectionState extends State<IncomingTicketsSection> {
           duration: const Duration(seconds: 2),
         ),
       );
+      // Job complete aana mattum rating kekkum
+      await showRatingSheet(context,
+          ticketId: ticket.id,
+          reviewedBy: 'PROVIDER',
+          title: 'Rate ${ticket.customerName}');
     } else {
       // Provider may have moved it to IN_PROGRESS / WAITING_FOR_PARTS
       // without fully completing — refresh from backend to reflect the

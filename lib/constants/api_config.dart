@@ -81,5 +81,6 @@ static String respondBookingUrl(String id) =>
     static String verifyPickupUrl(String id) => '$baseUrl/rental/$id/verify-pickup';
 static String verifyReturnUrl(String id) => '$baseUrl/rental/$id/verify-return';
 static String rateBookingUrl(String id) => '$baseUrl/rental/$id/rate';
+static String get submitRatingUrl => '$baseUrl/service/submit-rating';
 
 }

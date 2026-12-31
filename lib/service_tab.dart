@@ -27,6 +27,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'models/home_model.dart';
 import 'services/location_helper.dart';
+import 'widgets/rating_sheet.dart';
 
 class ServiceTab extends StatefulWidget {
   final String mobileNumber;
@@ -1208,6 +1209,35 @@ class ServiceTabState extends State<ServiceTab> {
             fontWeight: FontWeight.w700,
             letterSpacing: 0.8));
   }
+    final Set<String> _ratedIds = {};
+
+  Widget _ratingRow(Map<String, dynamic> t) {
+    final id = t['ticketId']?.toString();
+    if (id == null || id.isEmpty) return const SizedBox.shrink();
+
+    final ratings = t['ratings'];
+    final mine = ratings is Map ? ratings['byCustomer'] : null;
+    if (mine is Map || _ratedIds.contains(id)) {
+      return Text(
+          mine is Map ? 'Your rating: ${mine['rating']} ★' : 'Rating submitted',
+          style: AppText.caption);
+    }
+
+    return TextButton.icon(
+      onPressed: () async {
+        final ok = await showRatingSheet(context,
+            ticketId: id,
+            reviewedBy: 'CUSTOMER',
+            title: 'How was the service?');
+        if (ok && mounted) {
+          setState(() => _ratedIds.add(id));
+          _fetchTickets(silent: true);
+        }
+      },
+      icon: const Icon(Icons.star_rounded, color: AppColors.star, size: 18),
+      label: const Text('Rate service'),
+    );
+  }
 
   Widget _ticketCard(Map<String, dynamic> t) {
     final status = _statusOf(t);
@@ -1375,13 +1405,19 @@ class ServiceTabState extends State<ServiceTab> {
                                   color: AppColors.danger,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700)),
-                        ],
+                                       ],
                       ),
                     ),
                   ),
               ],
             ),
           ],
+          // 👇 IDHA MATTUM INGA ADD PANNUNGA
+          if (status == 'completed') ...[
+            const SizedBox(height: 8),
+            _ratingRow(t),
+          ],
+          // 👆
         ],
       ),
     );
@@ -1478,7 +1514,7 @@ class ServiceTabState extends State<ServiceTab> {
                           style: TextStyle(
                               color: AppColors.success,
                               fontSize: 10.5,
-                              fontWeight: FontWeight.w600)),
+                                                           fontWeight: FontWeight.w600)),
                     ],
                   ),
                 ),
